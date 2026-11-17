@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Support Codex `0.169.1`. Qdex selects its versioned cache in the disk model
+  catalog and preserves cached Apps readiness through the new MCP startup
+  batch. The installer and verified native binary pair target the same version.
 - Update the source compatibility target to Codex `0.167.1`, including its
   shared child-creation and input-wait APIs while retaining Qdex controls.
 - Support official Codex `0.164.0` with the matching source, normalized Cargo

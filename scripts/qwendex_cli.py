@@ -916,6 +916,11 @@ CODEX_PATCH_MANIFESTS["0.167.1"] = {
     }],
 }
 
+CODEX_PATCH_MANIFESTS["0.169.1"] = {
+    **CODEX_PATCH_MANIFESTS["0.167.1"],
+    "codex_tag": "rust-v0.169.1",
+}
+
 DEFAULT_CONFIG: dict[str, Any] = {
     "schema_version": "qwendex.config.v1",
     "version": VERSION,
@@ -5713,6 +5718,8 @@ def codex_source_patch_specs(version: str) -> list[dict[str, Any]]:
     marker = f"// {QWENDEX_CODEX_PATCH_MARKER}"
     if version not in CODEX_PATCH_MANIFESTS:
         return []
+    if version == "0.169.1":
+        return codex_169_source_patch_specs()
     listed_agent_legacy_field = (
         "            last_task_message: None,\n"
         if version not in {"0.145.0", "0.147.0", "0.150.0", "0.153.1", "0.154.0", "0.155.0", "0.157.1", "0.158.0", "0.159.3", "0.164.0", "0.167.1"}
@@ -9958,6 +9965,106 @@ async fn multi_agent_v2_spawn_rejects_model_override() {
     return specs
 
 
+def codex_169_source_patch_specs() -> list[dict[str, Any]]:
+    """Rebase the 0.167.1 controls onto the 0.169.1 catalog and startup APIs."""
+    specs = []
+    for spec in codex_source_patch_specs("0.167.1"):
+        path = spec["path"]
+        replacements = []
+        expected = dict(spec.get("expected_occurrences", {}))
+        for old, new in spec["replacements"]:
+            if path.endswith("models-manager/src/manager.rs"):
+                old = (
+                    "        Self::with_cache(Arc::new(FileModelsCache::new(\n"
+                    "            codex_home.join(MODEL_CACHE_FILE),\n"
+                )
+                new = (
+                    "        // QWENDEX_CODEX_TUI_PATCH_V1\n"
+                    f'        let cache_file = std::env::var_os("{QWENDEX_MODELS_CACHE_FILE_ENV}")\n'
+                    "            .filter(|value| !value.is_empty())\n"
+                    "            .unwrap_or_else(|| MODEL_CACHE_FILE.into());\n"
+                    + old.replace("join(MODEL_CACHE_FILE)", "join(cache_file)")
+                )
+            elif path.endswith("core/config.schema.json"):
+                # The next key after the Qwendex bindings is now resize_panes.
+                old = old.partition('"select_transcript":')[0] + '"resize_panes":'
+                new = new.partition('"select_transcript":')[0] + '"resize_panes":'
+            elif path.endswith("codex-mcp/src/connection_manager.rs"):
+                if "publication_gate.wait()" in old or old.strip().startswith("return (server_name,"):
+                    # Publication now gates the whole batch outside the worker.
+                    continue
+                if old.startswith("__QWENDEX_REGEX__"):
+                    expected[old] = 1
+                elif "client.client().await" in old:
+                    expected.pop(old)
+                    old = (
+                        r"__QWENDEX_REGEX__(?m)^([ ]*)eager_workers\n[ ]+\.push\("
+                        r"async move \{ \(server_name, client\.client\(\)\.await\) \}\.boxed\(\)\);"
+                    )
+                    new = r"\g<1>eager_workers.push(pending_outcome(server_name, client).boxed());"
+                    expected[old] = 2
+                elif old.startswith("pub use tool_catalog::"):
+                    new = new.replace(
+                        "Err(StartupOutcomeError::Failed {\n                is_authentication_required: false,\n                ..\n            })",
+                        "Err(error @ StartupOutcomeError::Failed { .. }) if !error.is_authentication_required()",
+                    )
+                    new += """
+async fn pending_outcome(
+    server_name: String,
+    client: AsyncManagedClient,
+) -> (
+    String,
+    std::result::Result<ManagedClient, StartupOutcomeError>,
+    bool,
+) {
+    let outcome = client.client().await;
+    let cached = startup_failure_uses_cached_codex_apps_tools(&client, &outcome);
+    (server_name, outcome, cached)
+}
+"""
+            elif path.endswith("codex-mcp/src/connection_manager_tests.rs"):
+                if "fn failed_codex_apps_startup_uses_cache" in new:
+                    new = re.sub(
+                        r"(?m)^(        is_authentication_required: (?:true|false),)$",
+                        r"\1\n        is_ema_authentication_required: false,\n        shutdown: None,",
+                        new,
+                    )
+                    new = new.replace(
+                        "McpServerRegistration::from_compatibility(\n"
+                        "        CODEX_APPS_MCP_SERVER_NAME.to_string(),\n"
+                        '        "qwendex-cached-startup-test",\n',
+                        "McpServerRegistration::from_hosted_apps(\n"
+                        '        "qwendex-cached-startup-test",\n'
+                        "        /*contribution_order*/ 0,\n",
+                    )
+                    new = new.replace(
+                        "        /*previous*/ None,",
+                        "        /*ema_auth*/ None,\n        /*existing_ema*/ None,\n        /*previous*/ None,",
+                    )
+                    new = new.replace("EffectiveMcpServer::configured(", "EffectiveMcpServer::from_host_config(")
+                    # Seed the actual transport-scoped cache before polling startup events.
+                    seed_start = new.index("    let cache_context =")
+                    seed_end = new.index("    let server_config:", seed_start)
+                    seed = new[new.index("    store_current_tools(", seed_start):seed_end]
+                    seed = seed.replace("&cache_context,", """manager
+            .test_client(CODEX_APPS_MCP_SERVER_NAME)
+            .codex_apps_tools_cache_context
+            .as_ref()
+            .expect("hosted Apps cache"),""")
+                    new = new[:seed_start] + new[seed_end:]
+                    new = new.replace("    let mut saw_starting", seed + "    let mut saw_starting")
+                new = new.replace(
+                    "            startup_policy:",
+                    "            network_policy_metadata: None,\n"
+                    "            runtime_auth: None,\n"
+                    "            startup_policy:",
+                )
+            replacements.append((old, new))
+        if replacements:
+            specs.append({**spec, "replacements": replacements, "expected_occurrences": expected})
+    return specs
+
+
 def apply_codex_source_patch(source: Path, version: str, *, dry_run: bool = False) -> dict[str, Any]:
     root = source.expanduser().resolve()
     changes: list[dict[str, Any]] = []
@@ -9996,7 +10103,7 @@ def apply_codex_source_patch(source: Path, version: str, *, dry_run: bool = Fals
     # Keep the rebase fail-closed: validate every source replacement before
     # writing any file.  The 0.147/0.150 contract also requires unique anchors so
     # a broad fragment cannot silently duplicate a patched Rust test.
-    strict_anchor_cardinality = version in {"0.147.0", "0.150.0", "0.153.1", "0.154.0", "0.155.0", "0.157.1", "0.158.0", "0.159.3", "0.164.0", "0.167.1"}
+    strict_anchor_cardinality = version in {"0.147.0", "0.150.0", "0.153.1", "0.154.0", "0.155.0", "0.157.1", "0.158.0", "0.159.3", "0.164.0", "0.167.1", "0.169.1"}
     original_texts: dict[str, str] = {}
     updated_texts: dict[str, str] = {}
     for spec in specs:

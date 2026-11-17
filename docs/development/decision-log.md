@@ -1,5 +1,17 @@
 # Qwendex Development Decision Log
 
+## Codex 0.169.1 Source Compatibility
+
+Pin the official stable `rust-v0.169.1` commit
+`c376cf7396eff83ce4c6ac61b9553df142e7a0be`, also published as npm
+`@openai/codex@0.169.1`. The disk model catalog now owns cache initialization,
+so select the Qwendex filename there. Upstream gates the eager MCP startup
+batch before collecting its workers. Report cached Apps readiness for a
+transient failure on a fresh or reused pending connection. Preserve cancellation,
+authentication errors, and the upstream publication order. Carry the existing
+sandboxed Rusty V8 152.2.0 artifact pins and historical patch manifests forward.
+This compatibility update follows the untagged `main` workflow.
+
 ## Codex 0.167.1 Source Compatibility
 
 GitHub's latest stable release and npm's latest tag both identify Codex

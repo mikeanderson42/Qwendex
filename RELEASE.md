@@ -1,19 +1,19 @@
 # v0.6.10
 
-Unreleased source update: Codex `0.167.1` compatibility and TUI refresh. The package version
-remains `0.6.10`. The published `v0.6.10` source tag at
-`63174442bd2226c1c35d225b14e3993709de42a8` retains its Codex `0.150.0` pin.
-Subsequent compatibility updates described here are untagged source changes.
+This untagged source update supports Codex `0.169.1`. The Qwendex package
+version is `0.6.10`. The published `v0.6.10` source tag at
+`63174442bd2226c1c35d225b14e3993709de42a8` pins Codex `0.150.0`.
 
-- Rebase the canonical source patch and pinned build inputs to `rust-v0.167.1`,
-  including the sandboxed Rusty V8 `152.2.0` artifact pair.
-- Preserve sealed worker inheritance through upstream's shared spawn path,
-  no-running-worker waits and timing telemetry, and the native-tools switch.
-- Rebuild and validate the matching Codex and code-mode-host binaries while
-  retaining embedded Qdex execution and the Manager, Kaveman, and Local controls.
+- Rebase the Qdex patch and matching code-mode host on `rust-v0.169.1`,
+  with the sandboxed Rusty V8 `152.2.0` archive and binding.
+- Use the versioned Qwendex model cache in the new disk catalog. Carry cached
+  Apps readiness through the upstream eager startup batch and pending connections.
+- Preserve embedded execution, the Manager, Kaveman, and Local hotkeys, and
+  the existing constraints on worker spawning and waiting.
 
 ## Earlier Untagged Source Updates
 
+- Codex `0.167.1` adapted the patch to shared child creation and input waits.
 - Codex `0.164.0` rebased sealed workers onto shared spawning.
 - Codex `0.159.3` refreshed the TUI patch and canonical build inputs.
 - Codex `0.158.0` adapted the V2 direct-message guard and wait API to upstream.
