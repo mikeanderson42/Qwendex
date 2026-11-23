@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Support Codex `0.171.0` and its matching code-mode host. Carry cached Apps
+  readiness through environment-scoped MCP startup and preserve worker
+  instruction inheritance with the shared upstream helper.
 - Support Codex `0.169.1`. Qdex selects its versioned cache in the disk model
   catalog and preserves cached Apps readiness through the new MCP startup
   batch. The installer and verified native binary pair target the same version.

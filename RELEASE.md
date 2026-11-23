@@ -1,18 +1,21 @@
 # v0.6.10
 
-This untagged source update supports Codex `0.169.1`. The Qwendex package
+This untagged source update supports Codex `0.171.0`. The Qwendex package
 version is `0.6.10`. The published `v0.6.10` source tag at
 `63174442bd2226c1c35d225b14e3993709de42a8` pins Codex `0.150.0`.
 
-- Rebase the Qdex patch and matching code-mode host on `rust-v0.169.1`,
-  with the sandboxed Rusty V8 `152.2.0` archive and binding.
-- Use the versioned Qwendex model cache in the new disk catalog. Carry cached
-  Apps readiness through the upstream eager startup batch and pending connections.
+- Rebase the Qdex patch and matching code-mode host on `rust-v0.171.0`
+  with Rust `1.99.1` and the sandboxed Rusty V8 `152.2.0` archive and binding.
+- Carry cached Apps readiness through MCP startup with environment-scoped
+  server keys. Inherit the root developer instructions through the shared
+  worker configuration and host invocation paths.
 - Preserve embedded execution, the Manager, Kaveman, and Local hotkeys, and
   the existing constraints on worker spawning and waiting.
 
 ## Earlier Untagged Source Updates
 
+- Codex `0.169.1` moved the versioned Qwendex model cache to the disk catalog
+  and carried cached Apps readiness through batched MCP startup.
 - Codex `0.167.1` adapted the patch to shared child creation and input waits.
 - Codex `0.164.0` rebased sealed workers onto shared spawning.
 - Codex `0.159.3` refreshed the TUI patch and canonical build inputs.

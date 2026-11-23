@@ -1,5 +1,18 @@
 # Qwendex Development Decision Log
 
+## Codex 0.171.0 Source Compatibility
+
+Pin the official `rust-v0.171.0` commit
+`ccf9be8cc458bd6b8336fe84d68d8893f2691a5e` and npm
+`@openai/codex@0.171.0`. Carry cached Apps readiness through the environment-scoped
+MCP startup keys, preserving name projection, cancellation, and authentication
+errors. Use the shared worker instruction helper to preserve root developer
+instructions across worker configuration and host invocation.
+
+Build the Codex and code-mode host pair with upstream Rust 1.99.1 and keep
+the previously verified sandboxed Rusty V8 152.2.0 pins. Preserve earlier
+Codex manifests and Qdex's embedded `--no-daemon` launch.
+
 ## Codex 0.169.1 Source Compatibility
 
 Pin the official stable `rust-v0.169.1` commit

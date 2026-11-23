@@ -921,6 +921,11 @@ CODEX_PATCH_MANIFESTS["0.169.1"] = {
     "codex_tag": "rust-v0.169.1",
 }
 
+CODEX_PATCH_MANIFESTS["0.171.0"] = {
+    **CODEX_PATCH_MANIFESTS["0.169.1"],
+    "codex_tag": "rust-v0.171.0",
+}
+
 DEFAULT_CONFIG: dict[str, Any] = {
     "schema_version": "qwendex.config.v1",
     "version": VERSION,
@@ -5718,6 +5723,8 @@ def codex_source_patch_specs(version: str) -> list[dict[str, Any]]:
     marker = f"// {QWENDEX_CODEX_PATCH_MARKER}"
     if version not in CODEX_PATCH_MANIFESTS:
         return []
+    if version == "0.171.0":
+        return codex_171_source_patch_specs()
     if version == "0.169.1":
         return codex_169_source_patch_specs()
     listed_agent_legacy_field = (
@@ -10065,6 +10072,78 @@ async fn pending_outcome(
     return specs
 
 
+def codex_171_source_patch_specs() -> list[dict[str, Any]]:
+    """Keep cached Apps startup and sealed workers on the 0.171.0 APIs."""
+    specs = []
+    for spec in codex_169_source_patch_specs():
+        path = spec["path"]
+        replacements = []
+        expected = dict(spec.get("expected_occurrences", {}))
+        for old, new in spec["replacements"]:
+            previous_anchor = old
+            if path.endswith("codex-mcp/src/connection_manager.rs"):
+                if "let status = match &outcome" in old:
+                    # The status block now follows auth lookup and its second
+                    # cancellation check. Anchor at the status block itself.
+                    old = old[old.index("                    let status") :]
+                    new = new[new.index("                    let startup_uses_cached") :]
+                elif "for (server_name, outcome) in outcomes" in old:
+                    summary_prefix = """                    let Some(server_name) = legacy_name(key) else {
+                        continue;
+                    };
+"""
+                    old = old.replace("for (server_name, outcome)", "for (key, outcome)")
+                    new = new.replace("for (server_name, outcome,", "for (key, outcome,")
+                    match_outcome = "                    match outcome"
+                    old = old.replace(match_outcome, summary_prefix + match_outcome)
+                    new = new.replace(match_outcome, summary_prefix + match_outcome)
+                elif old.startswith("__QWENDEX_REGEX__") or "(server_name," in old:
+                    old = old.replace("server_name", "server_key")
+                    new = new.replace("server_name", "server_key")
+                elif "async fn pending_outcome(" in new:
+                    new = new.replace("server_name: String,", "server_key: McpServerKey,")
+                    new = new.replace("    String,\n", "    McpServerKey,\n")
+                    new = new.replace("(server_name, outcome, cached)", "(server_key, outcome, cached)")
+            elif path.endswith("codex-mcp/src/connection_manager_tests.rs"):
+                new = new.replace(
+                    "                CODEX_APPS_MCP_SERVER_NAME.to_string(),\n"
+                    "                EffectiveMcpServer::from_host_config(server_config),",
+                    "                McpServerKey::unscoped(CODEX_APPS_MCP_SERVER_NAME),\n"
+                    "                EffectiveMcpServer::from_host_config(server_config),",
+                )
+            elif path.endswith("core/src/agent/child_config.rs") and old.startswith(
+                "    config.developer_instructions = "
+            ):
+                old = "    config.developer_instructions = inherited_developer_instructions(turn);\n"
+                new = new.replace(
+                    "config.developer_instructions = turn.developer_instructions.clone();",
+                    "config.developer_instructions = inherited_developer_instructions(turn);",
+                )
+                # Host invocation also reads the shared helper for V2 agents.
+                replacements.append(
+                    (
+                        """    if turn.multi_agent_version == MultiAgentVersion::V2
+        && let Some(instructions) = &turn.config.multi_agent_v2.subagent_developer_instructions
+    {
+        return Some(instructions.clone());
+    }
+    turn.developer_instructions.clone()
+""",
+                        """    // QWENDEX_CODEX_TUI_PATCH_V1: use the root developer instructions.
+    turn.developer_instructions.clone()
+""",
+                    )
+                )
+            elif path.endswith("core/src/thread_spawn.rs") and old == "use crate::agent::next_thread_spawn_depth;\n":
+                old = "use crate::agent::helper_daybreak::turn::explicit_program_for_spawn;\n" + old
+                new = "use crate::agent::exceeds_thread_spawn_depth_limit;\n" + old
+            if old != previous_anchor and previous_anchor in expected:
+                expected[old] = expected.pop(previous_anchor)
+            replacements.append((old, new))
+        specs.append({**spec, "replacements": replacements, "expected_occurrences": expected})
+    return specs
+
+
 def apply_codex_source_patch(source: Path, version: str, *, dry_run: bool = False) -> dict[str, Any]:
     root = source.expanduser().resolve()
     changes: list[dict[str, Any]] = []
@@ -10103,7 +10182,7 @@ def apply_codex_source_patch(source: Path, version: str, *, dry_run: bool = Fals
     # Keep the rebase fail-closed: validate every source replacement before
     # writing any file.  The 0.147/0.150 contract also requires unique anchors so
     # a broad fragment cannot silently duplicate a patched Rust test.
-    strict_anchor_cardinality = version in {"0.147.0", "0.150.0", "0.153.1", "0.154.0", "0.155.0", "0.157.1", "0.158.0", "0.159.3", "0.164.0", "0.167.1", "0.169.1"}
+    strict_anchor_cardinality = version in {"0.147.0", "0.150.0", "0.153.1", "0.154.0", "0.155.0", "0.157.1", "0.158.0", "0.159.3", "0.164.0", "0.167.1", "0.169.1", "0.171.0"}
     original_texts: dict[str, str] = {}
     updated_texts: dict[str, str] = {}
     for spec in specs:
