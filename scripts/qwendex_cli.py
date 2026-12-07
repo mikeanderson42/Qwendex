@@ -37,7 +37,7 @@ except ModuleNotFoundError:  # Support direct importlib loading from repository 
     seal_native_reservation_projection = _native_reservation_module.seal_native_reservation_projection
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "0.6.10"
+VERSION = "0.6.11"
 EXEC_PROMPT_MAX_BYTES = 64 * 1024
 CONFIG_DIR = ROOT / "config" / "qwendex"
 DEFAULT_PROJECT_CONFIG = CONFIG_DIR / "qwendex.json"
@@ -924,6 +924,15 @@ CODEX_PATCH_MANIFESTS["0.169.1"] = {
 CODEX_PATCH_MANIFESTS["0.171.0"] = {
     **CODEX_PATCH_MANIFESTS["0.169.1"],
     "codex_tag": "rust-v0.171.0",
+}
+
+CODEX_PATCH_MANIFESTS["0.174.0"] = {
+    **CODEX_PATCH_MANIFESTS["0.171.0"],
+    "codex_tag": "rust-v0.174.0",
+    "source_anchors": CODEX_PATCH_MANIFESTS["0.171.0"]["source_anchors"] + [{
+        "path": "codex-rs/hooks/src/engine/failure_policy_tests.rs",
+        "anchors": ["StartHookTarget::SubagentStart {"],
+    }],
 }
 
 DEFAULT_CONFIG: dict[str, Any] = {
@@ -5723,6 +5732,8 @@ def codex_source_patch_specs(version: str) -> list[dict[str, Any]]:
     marker = f"// {QWENDEX_CODEX_PATCH_MARKER}"
     if version not in CODEX_PATCH_MANIFESTS:
         return []
+    if version == "0.174.0":
+        return codex_174_source_patch_specs()
     if version == "0.171.0":
         return codex_171_source_patch_specs()
     if version == "0.169.1":
@@ -10144,6 +10155,93 @@ def codex_171_source_patch_specs() -> list[dict[str, Any]]:
     return specs
 
 
+def codex_174_source_patch_specs() -> list[dict[str, Any]]:
+    """Carry the sealed child contract across native V2/V3 and hosted workers."""
+    specs = []
+    for spec in codex_171_source_patch_specs():
+        path = spec["path"]
+        replacements = []
+        for old, new in spec["replacements"]:
+            if path.endswith("core/src/hook_runtime.rs") and "StartHookTarget::SubagentStart {" in old:
+                old = """                StartHookTarget::SubagentStart {
+                    turn_id: turn_context.sub_id.clone(),
+                    agent_id: context.agent_id,
+                    agent_type: context.agent_type,
+                }
+"""
+                new = old.replace("                    agent_id:", """                    // QWENDEX_CODEX_TUI_PATCH_V1
+                    task_name: turn_context
+                        .session_source
+                        .get_agent_path()
+                        .map(|path| path.to_string())
+                        .unwrap_or_default(),
+                    parent_session_id: turn_context
+                        .session_source
+                        .parent_thread_id()
+                        .or(turn_context.parent_thread_id)
+                        .map(|id| id.to_string())
+                        .unwrap_or_default(),
+                    agent_id:""")
+            elif path.endswith("tools/spec_plan.rs") and old.startswith("__QWENDEX_REGEX__"):
+                old = old.replace("MultiAgentVersion::V2 =>", r"MultiAgentVersion::V2 \| MultiAgentVersion::V3 =>")
+                new = new.replace("MultiAgentVersion::V2 =>", "MultiAgentVersion::V2 | MultiAgentVersion::V3 =>")
+                new = new.replace("model_info.multi_agent_version == Some(MultiAgentVersion::V2)", """model_info
+                    .multi_agent_version
+                    .is_some_and(MultiAgentVersion::uses_v2_runtime)""")
+            elif path.endswith("codex-mcp/src/connection_manager_tests.rs") and "let mut saw_starting" in new:
+                # Eager startup can finish before McpConnectionSet::new returns.
+                start = new.index("    store_current_tools(\n        manager\n")
+                end = new.index("    let mut saw_starting", start)
+                seed = """    let cache_context = cache_manager.context(codex_home.path().to_path_buf(), cache_key.clone());
+    store_current_tools(
+        &cache_context,
+        vec![create_test_tool(
+            CODEX_APPS_MCP_SERVER_NAME,
+            "cached_search",
+        )],
+    );
+"""
+                new = new[:start] + new[end:]
+                insert = new.index("    let server_config:", new.index("async fn failed_codex_apps_startup_reports"))
+                new = new[:insert] + seed + new[insert:]
+            elif path.endswith("agent/child_config.rs"):
+                old = old.replace("turn.multi_agent_version == MultiAgentVersion::V2", "turn.multi_agent_version.uses_v2_runtime()")
+            elif path.endswith("multi_agents_v2/spawn.rs"):
+                old = old.replace("    fork_turns: Option<String>,", "    service_tier: Option<String>,\n    fork_turns: Option<String>,")
+                if "reasoning_effort: args.reasoning_effort," in old:
+                    old += "            service_tier: args.service_tier,\n"
+            elif path.endswith("core/src/thread_spawn.rs"):
+                old = old.replace("    pub reasoning_effort: Option<ReasoningEffort>,\n", "    pub reasoning_effort: Option<ReasoningEffort>,\n    pub service_tier: Option<String>,\n")
+                if "reasoning_effort: self.reasoning_effort," in old:
+                    old += "                service_tier: self.service_tier,\n"
+                    new += "                service_tier: None,\n"
+                elif "    } = request;" in old:
+                    old = old.replace("    } = request;", "        service_tier,\n    } = request;")
+                    new = new.replace("    } = request;", "        service_tier: _,\n    } = request;")
+                elif "role_name: None" in new:
+                    old += "            service_tier,\n"
+                    new += "            service_tier: None,\n"
+            elif path.endswith("agent/host/spawn_tests.rs") and "agent_type: None," in old:
+                tier = '                service_tier: Some("flex".into()),\n'
+                old = old.replace("                reasoning_effort:", tier + "                reasoning_effort:")
+                new = new.replace("                reasoning_effort:", tier + "                reasoning_effort:")
+            replacements.append((old, new))
+        if path.endswith("agent/host/spawn_tests.rs"):
+            replacements.append(('        Some("flex")\n', '        parent.config_snapshot().await.service_tier.as_deref()\n'))
+        specs.append({**spec, "replacements": replacements})
+    fixture = """                StartHookTarget::SubagentStart {
+                    turn_id: "turn".to_string(),
+"""
+    specs.append({
+        "path": "codex-rs/hooks/src/engine/failure_policy_tests.rs",
+        "replacements": [(fixture, fixture + """                    // QWENDEX_CODEX_TUI_PATCH_V1
+                    task_name: "/root/worker".to_string(),
+                    parent_session_id: "parent".to_string(),
+""")],
+    })
+    return specs
+
+
 def apply_codex_source_patch(source: Path, version: str, *, dry_run: bool = False) -> dict[str, Any]:
     root = source.expanduser().resolve()
     changes: list[dict[str, Any]] = []
@@ -10182,7 +10280,7 @@ def apply_codex_source_patch(source: Path, version: str, *, dry_run: bool = Fals
     # Keep the rebase fail-closed: validate every source replacement before
     # writing any file.  The 0.147/0.150 contract also requires unique anchors so
     # a broad fragment cannot silently duplicate a patched Rust test.
-    strict_anchor_cardinality = version in {"0.147.0", "0.150.0", "0.153.1", "0.154.0", "0.155.0", "0.157.1", "0.158.0", "0.159.3", "0.164.0", "0.167.1", "0.169.1", "0.171.0"}
+    strict_anchor_cardinality = version in {"0.147.0", "0.150.0", "0.153.1", "0.154.0", "0.155.0", "0.157.1", "0.158.0", "0.159.3", "0.164.0", "0.167.1", "0.169.1", "0.171.0", "0.174.0"}
     original_texts: dict[str, str] = {}
     updated_texts: dict[str, str] = {}
     for spec in specs:

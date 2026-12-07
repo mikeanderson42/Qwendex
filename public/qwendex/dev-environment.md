@@ -106,7 +106,7 @@ captured upstream Codex binary with an explicit fallback diagnostic. Only
 `qdex` invokes this runtime and sets `QWENDEX_CODEX_HOME` as its child's
 `CODEX_HOME`. A selected dev binary must
 have an executable `codex-code-mode-host` companion in the same directory; the
-wrapper blocks before launch when that Codex 0.171.0 runtime contract is
+wrapper blocks before launch when that Codex 0.174.0 runtime contract is
 incomplete.
 
 The isolated Qwendex Codex home links the operator's authentication file for
@@ -211,7 +211,13 @@ qwendex-dev codex-source preflight
 qwendex-dev codex-source build
 ```
 
-The build compiles both binaries in one Cargo invocation. Keep polling that
+The build compiles both binaries in one Cargo invocation with two jobs by default.
+Set `CARGO_BUILD_JOBS=1` for a lower concurrency limit. On Linux, prefix the
+build command with `nice -n 15 taskset -c <cpu-list>` to give foreground work
+priority and restrict compiler, linker and build-script threads to the selected
+logical CPUs. Choose CPUs from the process's allowed affinity list.
+
+Keep polling that
 same process if an observation times out. Clear the temporary
 `QWENDEX_DEV_CODEX_BIN` override after compilation, validate the receipt and
 pair, then run `qwendex-dev sync` to activate them for new sessions. Sync reuses
@@ -226,7 +232,7 @@ installs both of these sibling files:
 ~/qwendex-dev/.qwendex-dev/codex-build/bin/codex-code-mode-host
 ```
 
-For Codex 0.171.0, Qwendex retrieves the sandboxed Rusty V8 152.2.0 archive and generated
+For Codex 0.174.0, Qwendex retrieves the sandboxed Rusty V8 152.2.0 archive and generated
 binding from the matching official Codex release into that ignored, isolated
 build directory. The matching sandbox archive and binding must come from the
 pinned Codex artifact release. Historical manifests retain their own pins. Qwendex permits
