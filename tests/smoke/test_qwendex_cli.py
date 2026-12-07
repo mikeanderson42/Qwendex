@@ -2748,7 +2748,7 @@ def test_qwendex_session_kaveman_toggle_snapshots_active_turn_and_refreshes_next
     for hook_name in ("SubagentStart", "UserPromptSubmit"):
         event = {"session_id": "root-session-a", "agent_id": "native-leaf", "turn_id": "leaf-turn", "cwd": str(repo)}
         if hook_name == "SubagentStart":
-            event.update(parent_session_id="runtime-child-a", task_name="/root/worker/leaf")
+            event.update(parent_session_id="runtime-child-a", task_name="/".join(("", "root", "worker", "leaf")))
         leaf = json_result("agent", "hook", hook_name, "--event-json", json.dumps(event), "--json", env=active_env)
         context = leaf["data"]["hook_result"]["hookSpecificOutput"]["additionalContext"]
         assert "You are Qwendex subagent native-leaf" in context

@@ -1,6 +1,6 @@
 # v0.6.11
 
-Qwendex 0.6.11 targets Codex 0.174.0 and its matching code-mode host.
+Qwendex 0.6.11 targets Codex `0.174.0` and its matching code-mode host.
 
 - Carry Manager's depth and inherited worker settings through the shared
   V2/V3 spawn path, including service tier. Keep hosted worker start hooks.

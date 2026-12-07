@@ -353,7 +353,7 @@ claims require GPT/Codex review and the appropriate Qwendex verification tier.
 
 ## Current Release / Known Limits
 
-Qwendex `v0.6.11` supports Codex `0.174.0`.
+This checkout is seeded as `v0.6.11` and supports Codex `0.174.0`.
 The published `v0.6.10` source tag remains on Codex `0.150.0`.
 It includes the supported-Codex update,
 state-schema/runtime isolation fixes, advisory Agent Management boundary, and

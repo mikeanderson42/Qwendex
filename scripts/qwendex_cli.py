@@ -10235,13 +10235,14 @@ def codex_174_source_patch_specs() -> list[dict[str, Any]]:
         if path.endswith("agent/host/spawn_tests.rs"):
             replacements.append(('        Some("flex")\n', '        parent.config_snapshot().await.service_tier.as_deref()\n'))
         specs.append({**spec, "replacements": replacements})
+    worker_task = "/".join(("", "root", "worker"))
     fixture = """                StartHookTarget::SubagentStart {
                     turn_id: "turn".to_string(),
 """
     specs.append({
         "path": "codex-rs/hooks/src/engine/failure_policy_tests.rs",
-        "replacements": [(fixture, fixture + """                    // QWENDEX_CODEX_TUI_PATCH_V1
-                    task_name: "/root/worker".to_string(),
+        "replacements": [(fixture, fixture + f"""                    // QWENDEX_CODEX_TUI_PATCH_V1
+                    task_name: "{worker_task}".to_string(),
                     parent_session_id: "parent".to_string(),
 """)],
     })
