@@ -2656,6 +2656,25 @@ def test_qwendex_session_controls_are_isolated_from_defaults_and_status_authorit
     assert b_record["kaveman_enabled"] is False
 
 
+@pytest.mark.parametrize("control,requested,field", [
+    ("kaveman", "on", "kaveman_enabled"),
+    ("local", "on", "local_enabled"),
+    ("mode", "manager", "mode"),
+])
+def test_private_control_failure_preserves_repository_default(tmp_path, control, requested, field):
+    env = {"QWENDEX_STATE_DB": str(tmp_path / "state.sqlite"), "QWENDEX_RESULTS_ROOT": str(tmp_path / "results")}
+    json_result("manager", control, "--set", "off", "--json", env=env)
+    before = json_result("codex-status", "--json", env=env)["data"][field]
+    failed = run_qwendex("manager", control, "--set", requested, "--json", env={
+        **env,
+        "QWENDEX_MANAGER_SESSION_STATE_FILE": str(tmp_path),
+        "QWENDEX_CODEX_STATUS_FILE": str(tmp_path / "status.json"),
+    })
+    assert failed.returncode != 0
+    assert parse_json_result(failed)["status"] == "blocked"
+    assert json_result("codex-status", "--json", env=env)["data"][field] == before
+
+
 def test_qwendex_session_kaveman_toggle_snapshots_active_turn_and_refreshes_next_turn(tmp_path):
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -2726,6 +2745,15 @@ def test_qwendex_session_kaveman_toggle_snapshots_active_turn_and_refreshes_next
         env=active_env,
     )
     child_context = child_hook["data"]["hook_result"]["hookSpecificOutput"]["additionalContext"]
+    for hook_name in ("SubagentStart", "UserPromptSubmit"):
+        event = {"session_id": "root-session-a", "agent_id": "native-leaf", "turn_id": "leaf-turn", "cwd": str(repo)}
+        if hook_name == "SubagentStart":
+            event.update(parent_session_id="runtime-child-a", task_name="/root/worker/leaf")
+        leaf = json_result("agent", "hook", hook_name, "--event-json", json.dumps(event), "--json", env=active_env)
+        context = leaf["data"]["hook_result"]["hookSpecificOutput"]["additionalContext"]
+        assert "You are Qwendex subagent native-leaf" in context
+        assert "Qwendex output policy: Kaveman enabled." in context
+        assert leaf["data"]["agent_policy"]["policy_hash"] == initial_hash
     next_prompt_hook = json_result(
         "agent",
         "hook",

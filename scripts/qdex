@@ -475,12 +475,19 @@ done
 # role-specific controls out of ordinary Qwendex launches until a dedicated
 # retention and lifecycle contract exists.  Keep the legacy thread-cap aliases
 # available: the explicit V2 ceiling appended below remains authoritative.
+option_count="${#codex_args[@]}"
+for ((arg_index = 0; arg_index < ${#codex_args[@]}; arg_index++)); do
+  if [[ "${codex_args[$arg_index]}" == "--" ]]; then
+    option_count="$arg_index"
+    break
+  fi
+done
 reject_deferred_codex_controls() {
   local arg_index
   local config_override
   local config_key
   local feature_name
-  for ((arg_index = 0; arg_index < ${#codex_args[@]}; arg_index++)); do
+  for ((arg_index = 0; arg_index < option_count; arg_index++)); do
     case "${codex_args[$arg_index]}" in
       --)
         break
@@ -555,7 +562,7 @@ reject_deferred_app_server_command() {
   # Find only the top-level Codex subcommand.  Once an ordinary command or
   # interactive prompt starts, later words are its arguments and must retain
   # their normal meaning (for example, `qdex exec app-server`).
-  while (( arg_index < ${#codex_args[@]} )); do
+  while (( arg_index < option_count )); do
     arg="${codex_args[$arg_index]}"
     case "$arg" in
       --)
@@ -591,7 +598,7 @@ informational_only=0
 if [[ "${codex_args[0]:-}" == "help" ]]; then
   informational_only=1
 fi
-for arg in "${codex_args[@]}"; do
+for arg in "${codex_args[@]:0:option_count}"; do
   case "$arg" in
     -h|--help|-V|--version)
       informational_only=1
@@ -619,11 +626,11 @@ export QWENDEX_QDEX_PERMISSION_SOURCE="$permission_source"
 # Detect an explicit per-launch reasoning override so Qwendex can preserve
 # native Ultra while retaining its own lane limits, ledger, and child policy.
 codex_reasoning_effort=""
-for ((arg_index = 0; arg_index < ${#codex_args[@]}; arg_index++)); do
+for ((arg_index = 0; arg_index < option_count; arg_index++)); do
   config_override=""
   case "${codex_args[$arg_index]}" in
     -c|--config)
-      if (( arg_index + 1 < ${#codex_args[@]} )); then
+      if (( arg_index + 1 < option_count )); then
         config_override="${codex_args[$((arg_index + 1))]}"
       fi
       ;;
@@ -913,7 +920,7 @@ case "$agent_mode" in
     ;;
 esac
 
-root_agent_usage_hint="You are the root Qwendex orchestrator operating under the ${agent_use:-Off} AgentPolicy. Keep the root as the default sole writer and integrator. Delegate independent, purpose-specific lanes within the ${codex_worker_cap}-worker ceiling when doing so saves context or improves quality, then integrate their results. Qwendex plans and lifecycle records are advisory; follow the user's instruction and your task judgment. Do not ask workers to delegate recursively. Call wait_agent only while list_agents shows a running worker. After a wait timeout, inspect list_agents once; if no worker is running, integrate available evidence or finalize. If verifier evidence becomes stale after a root edit, consider a bounded follow-up to that verifier when it would be useful."
+root_agent_usage_hint="You are the root Qwendex orchestrator operating under the ${agent_use:-Off} AgentPolicy. Keep the root as the default sole writer and integrator. Use fork_turns=none with a self-contained assignment for independent work. Delegate independent, purpose-specific lanes within the ${codex_worker_cap}-worker ceiling when doing so saves context or improves quality, then integrate their results. Qwendex plans and lifecycle records are advisory; follow the user's instruction and your task judgment. Do not ask workers to delegate recursively. Call wait_agent only while list_agents shows a running worker. After a wait timeout, inspect list_agents once; if no worker is running, integrate available evidence or finalize. If verifier evidence becomes stale after a root edit, consider a bounded follow-up to that verifier when it would be useful."
 if [[ "$agent_mode" == "manager" ]]; then
   subagent_usage_hint="You are a bounded Qwendex worker. Execute the assigned lane, do not spawn or manage subagents unless you are a Manager-approved depth-one read-only specialist requesting one bounded depth-two leaf via spawn_agent. Never use root lifecycle tools, never exceed the shared worker cap, and respect any explicitly read-only scope. Return a concise outcome with evidence, changed paths, validation, blockers, and remaining risk when available. A structured FINAL_REPORT is optional; ordinary clear output is accepted."
 else
@@ -947,12 +954,12 @@ codex_policy_args=(
   --config "features.multi_agent_v2.root_agent_usage_hint_text=$(toml_string "$root_agent_usage_hint")"
   --config "features.multi_agent_v2.subagent_usage_hint_text=$(toml_string "$subagent_usage_hint")"
 )
-if [[ "${QWENDEX_NATIVE_PROACTIVE_SOURCE:-}" != "native_ultra" ]]; then
+if [[ "${QWENDEX_NATIVE_PROACTIVE_SOURCE:-}" != "native_ultra" || "$agent_mode" == "off" || "$agent_mode" == "lite" ]]; then
   codex_policy_args+=(--config "features.multi_agent_v2.multi_agent_mode_hint_text=$(toml_string "$multi_agent_mode_hint")")
 fi
 if [[ "$permission_mode" == "yolo" ]]; then
   yolo_present=0
-  for arg in "${codex_args[@]}"; do
+  for arg in "${codex_args[@]:0:option_count}"; do
     [[ "$arg" == "$QWENDEX_YOLO_FLAG" ]] && yolo_present=1
   done
   [[ "$yolo_present" == "1" ]] || cmd+=("$QWENDEX_YOLO_FLAG")
@@ -960,7 +967,7 @@ elif [[ "$permission_mode" == "read-only" ]]; then
   # The injected sandbox flag is intentionally authoritative.  Reject a
   # caller-provided downgrade or bypass rather than relying on Codex's last
   # flag-wins behavior.
-  for ((arg_index = 0; arg_index < ${#codex_args[@]}; arg_index++)); do
+  for ((arg_index = 0; arg_index < option_count; arg_index++)); do
     case "${codex_args[$arg_index]}" in
       "$QWENDEX_YOLO_FLAG")
         printf 'qdex: read-only permission mode rejects the yolo bypass flag\n' >&2
@@ -974,7 +981,7 @@ elif [[ "$permission_mode" == "read-only" ]]; then
         fi
         ;;
       --sandbox)
-        if (( arg_index + 1 >= ${#codex_args[@]} )); then
+        if (( arg_index + 1 >= option_count )); then
           printf 'qdex: read-only permission mode received an incomplete sandbox option\n' >&2
           exit 2
         fi
@@ -985,7 +992,7 @@ elif [[ "$permission_mode" == "read-only" ]]; then
         fi
         ;;
       -s)
-        if (( arg_index + 1 >= ${#codex_args[@]} )); then
+        if (( arg_index + 1 >= option_count )); then
           printf 'qdex: read-only permission mode received an incomplete sandbox option\n' >&2
           exit 2
         fi
@@ -1019,7 +1026,7 @@ if [[ "$manager_preflight_required" == "1" ]]; then
   # Manager preflight verifies the generated Qwendex hook set before launch;
   # tell Codex not to stop at a second interactive trust dialog.
   hook_trust_present=0
-  for arg in "${codex_args[@]}"; do
+  for arg in "${codex_args[@]:0:option_count}"; do
     [[ "$arg" == "$QWENDEX_HOOK_TRUST_FLAG" ]] && hook_trust_present=1
   done
   [[ "$hook_trust_present" == "1" ]] || cmd+=("$QWENDEX_HOOK_TRUST_FLAG")
@@ -1039,20 +1046,13 @@ fi
 # caller uses the `--` option barrier, insert immediately before it so the
 # remaining values keep their exact positional meaning. This also prevents a
 # caller-local config flag from silently weakening the launch snapshot.
-policy_insert_at="${#codex_args[@]}"
-for ((arg_index = 0; arg_index < ${#codex_args[@]}; arg_index++)); do
-  if [[ "${codex_args[$arg_index]}" == "--" ]]; then
-    policy_insert_at="$arg_index"
-    break
-  fi
-done
 final_cmd=("${cmd[@]}")
-if (( policy_insert_at > 0 )); then
-  final_cmd+=("${codex_args[@]:0:policy_insert_at}")
+if (( option_count > 0 )); then
+  final_cmd+=("${codex_args[@]:0:option_count}")
 fi
 final_cmd+=("${codex_policy_args[@]}")
-if (( policy_insert_at < ${#codex_args[@]} )); then
-  final_cmd+=("${codex_args[@]:policy_insert_at}")
+if (( option_count < ${#codex_args[@]} )); then
+  final_cmd+=("${codex_args[@]:option_count}")
 fi
 
 preflight_file="$qdex_launch_meta_root/manager_preflight.json"

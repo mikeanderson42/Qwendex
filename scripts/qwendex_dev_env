@@ -196,7 +196,6 @@ enabled = true
 max_concurrent_threads_per_session = 1
 hide_spawn_agent_metadata = true
 expose_spawn_agent_model_overrides = false
-multi_agent_mode_hint_text = "Qwendex uses explicit-only delegation until Qdex applies the immutable launch AgentPolicy. Do not proactively spawn workers; delegate only when the user, applicable AGENTS.md instructions, or an active skill explicitly requires it."
 root_agent_usage_hint_text = "You are the root Qwendex orchestrator. Keep the root as the default sole writer and integrator, and use bounded independent workers when they save context or improve quality. Qwendex planning and lifecycle records are advisory; follow the user instruction and Codex permissions. Do not ask workers to delegate recursively. Call wait_agent only while list_agents shows a running worker; after a timeout inspect once, and if none is running do not retry wait_agent."
 subagent_usage_hint_text = "You are a bounded Qwendex worker. Execute the assigned lane, do not spawn or manage subagents, and respect any explicitly read-only scope. Return a concise outcome with evidence, validation, blockers, and remaining risk when available; a structured FINAL_REPORT is optional."
 

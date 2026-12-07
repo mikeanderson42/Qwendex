@@ -4,6 +4,24 @@ Qwendex Agent Management makes the selected agent-use mode visible to the CLI
 and to child subprocesses. It is backed by the existing Qwendex manager ledger
 in the local state DB, not by prompt memory alone.
 
+## Codex 0.174 sessions
+
+Qdex applies Manager and Kaveman controls to embedded local sessions.
+Use stock `codex --cloud` or `codex resume --cloud` for Cloud chat.
+The local Agent Command Center can be docked with the upstream
+`--enable tui_workspace` option. The reasoning-summary preference in
+`/config` controls reasoning display independently of Kaveman answer style.
+
+The root supplies self-contained assignments with `fork_turns="none"` when
+a specialist can work independently. The context byte budgets in AgentPolicy
+guide assignment writing. An explicit native full-history fork inherits
+conversation history. Workers report to the root under the default async
+messaging settings.
+
+Private control write failures surface in the toggle response. A child
+prompt uses the active root turn's accepted output policy, including when a
+toggle has already selected a different setting for the next root prompt.
+
 ## Select Mode
 
 By default, the selected Agent Manager mode is the backend `AgentPolicy`

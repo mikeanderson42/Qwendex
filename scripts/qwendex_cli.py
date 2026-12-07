@@ -2352,7 +2352,7 @@ def attach_native_proactive_source(
     source_env = os.environ if env is None else env
     native_source = str(source_env.get("QWENDEX_NATIVE_PROACTIVE_SOURCE") or "").strip()
     updated = dict(policy)
-    if native_source != "native_ultra":
+    if native_source != "native_ultra" or policy.get("mode") in {"off", "lite"}:
         return updated
     updated["native_proactive_source"] = native_source
     updated.pop("policy_hash", None)
@@ -4239,8 +4239,8 @@ def manager_session_control_state(
         return None
     defaults = manager_control_default_values(config, conn)
     lock_path = path.with_name(f".{path.name}.lock")
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
     try:
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
         import fcntl
 
         with lock_path.open("a+", encoding="utf-8") as lock_file:
@@ -4274,7 +4274,9 @@ def manager_session_control_state(
                 return state
             finally:
                 fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
-    except OSError:
+    except OSError as exc:
+        if updates:
+            raise ManagerControlWriteError("Could not update private Qdex session controls.") from exc
         # A status surface should remain diagnostic even when its private
         # launch record is temporarily unavailable.
         return None
@@ -4297,15 +4299,18 @@ def manager_control_state_metadata() -> dict[str, Any]:
     }
 
 
+class ManagerControlWriteError(OSError):
+    """A requested per-session control change could not be persisted."""
+
+
 def set_current_manager_control_setting(
     config: Mapping[str, Any],
     conn: sqlite3.Connection,
     key: str,
     value: Any,
 ) -> dict[str, Any] | None:
-    state = manager_session_control_state(config, conn, updates={key: value})
-    if state is not None:
-        return state
+    if manager_session_state_path() is not None:
+        return manager_session_control_state(config, conn, updates={key: value})
     set_manager_setting(conn, key, value)
     return None
 
@@ -4352,12 +4357,10 @@ def manager_session_active_turn_policy(
     accepted = state.get("accepted_turn") if isinstance(state, Mapping) else None
     if not isinstance(accepted, Mapping):
         return None
-    root_session_id = str(
-        event.get("parent_session_id")
-        or event.get("session_id")
-        or ""
-    ).strip()
-    if root_session_id and root_session_id != str(accepted.get("root_session_id") or ""):
+    # Native workers share the root session ID. Older hook payloads can
+    # instead carry a child session ID and identify the root as the parent.
+    session_ids = {str(event[key]).strip() for key in ("session_id", "parent_session_id") if event.get(key)}
+    if session_ids and accepted.get("root_session_id") not in session_ids:
         return None
     policy = accepted.get("agent_policy")
     if not isinstance(policy, Mapping):
@@ -5625,8 +5628,11 @@ def sync_codex_status_or_restore_setting(
             "state_restored": False,
         }
     except OSError as exc:
-        set_current_manager_control_setting(config, conn, setting_key, previous_value)
-        conn.commit()
+        try:
+            set_current_manager_control_setting(config, conn, setting_key, previous_value)
+            conn.commit()
+        except ManagerControlWriteError as restore_exc:
+            return {"status_file": "", "error": str(exc), "state_restored": False, "restore_sync_error": str(restore_exc)}
         restore_error = ""
         try:
             sync_codex_status_file_from_env(config)
@@ -15356,6 +15362,13 @@ def evaluate_agent_hook(
             }
         }, {}
     if canonical == "UserPromptSubmit":
+        if event.get("agent_id") or event.get("agent_type"):
+            return "pass", {
+                "hookSpecificOutput": {
+                    "hookEventName": canonical,
+                    "additionalContext": subagent_start_context(config, event, agent_policy),
+                }
+            }, {}
         selected_mode = selected_manager_mode_for_policy(config)
         manager_enforced = (
             str(agent_policy.get("mode") or "") == "manager"
@@ -15363,7 +15376,7 @@ def evaluate_agent_hook(
             or bool(os.environ.get("QWENDEX_MANAGER_LEDGER_ID") or os.environ.get("QWENDEX_MANAGER_SESSION_ID"))
         )
         manager_resolution: dict[str, Any] | None = None
-        if manager_enforced and not (event.get("agent_id") or event.get("agent_type")):
+        if manager_enforced:
             try:
                 manager_resolution = resolve_manager_decision(
                     config,
@@ -19067,7 +19080,7 @@ def command_manager_state(args: argparse.Namespace, config: dict[str, Any]) -> d
                 return stable_envelope(
                     command="manager",
                     status="blocked",
-                    summary="Manager mode change was rolled back because the Codex status file could not be synchronized.",
+                    summary="Manager mode change could not be synchronized with the Codex status file.",
                     errors=[status_sync["error"]],
                     data=data,
                 )
@@ -19146,7 +19159,7 @@ def command_manager_state(args: argparse.Namespace, config: dict[str, Any]) -> d
                 return stable_envelope(
                     command="manager",
                     status="blocked",
-                    summary="Kaveman change was rolled back because the Codex status file could not be synchronized.",
+                    summary="Kaveman change could not be synchronized with the Codex status file.",
                     errors=[status_sync["error"]],
                     data=data,
                 )
@@ -20209,7 +20222,10 @@ def command_queue(args: argparse.Namespace, config: dict[str, Any]) -> dict[str,
 
 
 def command_manager(args: argparse.Namespace, config: dict[str, Any]) -> dict[str, Any]:
-    state_response = command_manager_state(args, config)
+    try:
+        state_response = command_manager_state(args, config)
+    except ManagerControlWriteError as exc:
+        return stable_envelope(command="manager", status="blocked", summary=str(exc), errors=[str(exc)])
     if state_response is not None:
         return state_response
     if override_errors := manager_override_errors(args):

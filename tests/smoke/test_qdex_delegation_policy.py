@@ -723,6 +723,13 @@ def test_qdex_preserves_native_ultra_proactive_mode_without_weakening_qwendex_po
     )
 
 
+@pytest.mark.parametrize("mode", ["Off", "Lite"])
+def test_ultra_preserves_explicit_only_modes(tmp_path: Path, mode: str) -> None:
+    repo, env, _, _ = qdex_fixture(tmp_path, agent_use=mode, policy={"mode": mode.lower()})
+    command = qdex_dry_run(repo, env, "exec", "--config=model_reasoning_effort='ultra'")["command"]
+    assert "explicit-only" in command_config(command)["features.multi_agent_v2.multi_agent_mode_hint_text"]
+
+
 def test_qdex_last_reasoning_override_controls_ultra_coexistence(tmp_path: Path) -> None:
     repo, env, _, _ = qdex_fixture(
         tmp_path,
@@ -750,10 +757,11 @@ def test_qdex_inserts_policy_before_option_barrier(tmp_path: Path) -> None:
         policy={"mode": "medium", "max_threads": 2},
     )
 
-    command = qdex_dry_run(repo, env, "exec", "--", "-literal-prompt")["command"]
+    command = qdex_dry_run(repo, env, "exec", "--", "--help", "--config=model_reasoning_effort='ultra'")["command"]
     assert isinstance(command, list)
     barrier = command.index("--")
-    assert command[barrier:] == ["--", "-literal-prompt"]
+    assert command[barrier:] == ["--", "--help", "--config=model_reasoning_effort='ultra'"]
+    assert "features.multi_agent_v2.multi_agent_mode_hint_text" in command_config(command[:barrier])
     assert command.index("features.multi_agent_v2.max_concurrent_threads_per_session=3") < barrier
 
 
@@ -834,7 +842,7 @@ def test_generated_codex_config_has_safe_v2_baseline(tmp_path: Path) -> None:
     assert features["multi_agent"] is True
     assert v2["enabled"] is True
     assert v2["max_concurrent_threads_per_session"] == 1
-    assert "explicit-only delegation" in v2["multi_agent_mode_hint_text"]
+    assert "multi_agent_mode_hint_text" not in v2
     assert "root Qwendex orchestrator" in v2["root_agent_usage_hint_text"]
     assert "do not retry wait_agent" in v2["root_agent_usage_hint_text"]
     assert "do not spawn or manage subagents" in v2["subagent_usage_hint_text"]
@@ -842,7 +850,6 @@ def test_generated_codex_config_has_safe_v2_baseline(tmp_path: Path) -> None:
     guidance = " ".join(
         v2[key]
         for key in (
-            "multi_agent_mode_hint_text",
             "root_agent_usage_hint_text",
             "subagent_usage_hint_text",
         )
