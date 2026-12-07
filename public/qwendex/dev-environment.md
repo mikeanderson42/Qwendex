@@ -248,6 +248,9 @@ and export:
 export QWENDEX_DEV_CODEX_BIN=/path/to/patched/codex
 ```
 
+When the bridge advertises a custom model ID, set `LOCAL_QWEN_MODEL` to
+that ID for both the launcher and the live reliability probe.
+
 ## Check Tooling
 
 ```bash

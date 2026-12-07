@@ -33,6 +33,7 @@ def load_validator():
 
 def test_exact_marker_probe_uses_conservative_output_budget(monkeypatch):
     validator = load_validator()
+    monkeypatch.setenv("LOCAL_QWEN_MODEL", "probe-model")
     seen_payloads = []
 
     def fake_request_text(url, *, payload, timeout):
@@ -48,6 +49,7 @@ def test_exact_marker_probe_uses_conservative_output_budget(monkeypatch):
     assert result.success is True
     assert seen_payloads
     assert seen_payloads[0][0] == "http://bridge.local/v1/responses"
+    assert seen_payloads[0][1]["model"] == "probe-model"
     assert seen_payloads[0][1]["max_output_tokens"] == 64
     assert seen_payloads[0][2] == 60
     assert result.details["exact_match"] is True

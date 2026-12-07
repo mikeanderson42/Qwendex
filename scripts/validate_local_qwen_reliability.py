@@ -146,7 +146,7 @@ def probe_models(base_url: str) -> ProbeResult:
 def probe_exact_marker(base_url: str) -> ProbeResult:
     started = time.monotonic()
     payload = {
-        "model": "qwen-local",
+        "model": os.environ.get("LOCAL_QWEN_MODEL") or "qwen-local",
         "input": [{"role": "user", "content": "Reply exactly QWENDEX_OK."}],
         "max_output_tokens": 64,
         "temperature": 0,
