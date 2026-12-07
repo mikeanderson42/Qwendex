@@ -1,6 +1,15 @@
 # Release Notes
 
-## Unreleased
+## 0.6.11
+
+- Support Codex `0.174.0`, its hosted worker lifecycle and its shared V2/V3
+  worker preparation. Qdex keeps model, reasoning and service tier inherited.
+- Keep failed private Mode, Local and Kaveman changes inside their session.
+  A worker prompt keeps its worker role and accepted output setting.
+- Preserve positional prompts after `--` and explicit-only modes at Ultra.
+  Native builds now default to two Cargo jobs.
+
+### Earlier source updates
 
 - Support Codex `0.171.0` and its matching code-mode host. Carry cached Apps
   readiness through environment-scoped MCP startup and preserve worker

@@ -1,18 +1,26 @@
+# v0.6.11
+
+Qwendex 0.6.11 targets Codex 0.174.0 and its matching code-mode host.
+
+- Carry Manager's depth and inherited worker settings through the shared
+  V2/V3 spawn path, including service tier. Keep hosted worker start hooks.
+- Keep private control failures scoped to the launch. Workers receive the
+  root turn's accepted Kaveman setting and their own assignment.
+- Honor positional arguments after `--` during Qdex policy selection.
+  Explicit Ultra reasoning retains native delegation guidance in proactive
+  modes. Lite and Off keep their explicit delegation instructions.
+- Build both native binaries in one Cargo invocation with two jobs by default.
+  Set `CARGO_BUILD_JOBS` to adjust the limit.
+
 # v0.6.10
 
-This untagged source update supports Codex `0.171.0`. The Qwendex package
-version is `0.6.10`. The published `v0.6.10` source tag at
-`63174442bd2226c1c35d225b14e3993709de42a8` pins Codex `0.150.0`.
-
-- Rebase the Qdex patch and matching code-mode host on `rust-v0.171.0`
-  with Rust `1.99.1` and the sandboxed Rusty V8 `152.2.0` archive and binding.
-- Carry cached Apps readiness through MCP startup with environment-scoped
-  server keys. Inherit the root developer instructions through the shared
-  worker configuration and host invocation paths.
-- Preserve embedded execution, the Manager, Kaveman, and Local hotkeys, and
-  the existing constraints on worker spawning and waiting.
+The annotated source tag pins Codex 0.150.0. Later untagged source updates
+through 0.171.0 retained the package version.
 
 ## Earlier Untagged Source Updates
+
+- Codex 0.171.0 brought environment-scoped MCP startup keys and shared
+  developer-instruction inheritance for workers.
 
 - Codex `0.169.1` moved the versioned Qwendex model cache to the disk catalog
   and carried cached Apps readiness through batched MCP startup.

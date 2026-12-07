@@ -1,5 +1,18 @@
 # Qwendex Development Decision Log
 
+## 2026-12-07 — Codex 0.174 and Manager/Kaveman
+
+Target official `rust-v0.174.0` at `2d42293d1d32079068f1e4ed8aa70fdbf146ec01`.
+Preserve local embedded execution and the inherited V2/V3 child configuration.
+Hosted lifecycle events retain upstream dispatch. Qwendex reads the shared root
+session ID for accepted-turn output policy. A private control mutation cannot
+fall back to repository preferences.
+
+Keep reasoning-summary presentation and workspace docking as native Codex
+options. Retain the upstream default for worker-to-user messaging and the
+local hook boundary for Manager. Limit Cargo build concurrency to two jobs
+by default for operators sharing the machine with inference.
+
 ## Codex 0.171.0 Source Compatibility
 
 Pin the official `rust-v0.171.0` commit
