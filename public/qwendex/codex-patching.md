@@ -142,6 +142,7 @@ version-specific anchor sets:
 - `codex-rs/tui/src/app/input.rs`
 - `codex-rs/tui/src/terminal_visualization_instructions.rs`
 - `codex-rs/hooks/src/events/session_start.rs`
+- `codex-rs/hooks/src/engine/failure_policy_tests.rs`
 - `codex-rs/hooks/src/schema.rs`
 - `codex-rs/core/src/hook_runtime.rs`
 - `codex-rs/core/src/tools/spec_plan.rs`
@@ -173,8 +174,8 @@ Inspect the active manifest with:
 scripts/qwendex codex-patch locations --json
 ```
 
-Codex `0.174.0` shares V2 worker preparation through `thread_spawn.rs`.
-Qwendex seals that request against role/model/reasoning overrides and retains
+Codex `0.174.0` shares V2 and V3 worker preparation through `thread_spawn.rs`.
+Qwendex seals role, model, reasoning and service tier on that request and retains
 the depth-two limit, inherited environments, and parent/root turn identity.
 The V2 tool gate still honors upstream's `disable_native_tools` setting, and
 immediate waits with no running child retain upstream duration telemetry.
