@@ -9,7 +9,7 @@ instead of mutating the binary in place.
 
 With stock Codex, the standalone Qwendex CLI, checks, routing, receipts, and
 offline evals remain supported. Native patched behavior requires the canonical
-Linux/Codex `0.174.0` patch, its matching `codex-code-mode-host`, and one
+Linux/Codex `0.177.1` patch, its matching `codex-code-mode-host`, and one
 validated runtime generation. Managed hooks remain optional observability.
 Unknown versions or anchor drift fail closed for patch/build claims, not for
 ordinary root prompts, tools, publication, or final responses.
@@ -129,7 +129,7 @@ frozen. Projects that want the upstream Git package can install it separately fr
 
 ## Source Locations
 
-For the current Codex `0.174.0` target (`rust-v0.174.0`), the patch touches
+For the current Codex `0.177.1` target (`rust-v0.177.1`), the patch touches
 these source areas. Earlier compatibility manifests retain their own
 version-specific anchor sets:
 
@@ -155,7 +155,7 @@ version-specific anchor sets:
 - `codex-rs/core/src/tools/handlers/multi_agents_spec.rs`
 - `codex-rs/core/src/tools/handlers/multi_agents_spec_tests.rs`
 - `codex-rs/core/src/tools/handlers/multi_agents_tests.rs`
-- `codex-rs/core/src/config/config_tests.rs`
+- `codex-rs/core/src/config/agent_config_tests.rs`
 - `codex-rs/core/src/tools/spec_plan_tests.rs`
 - `codex-rs/core/tests/suite/agent_execution.rs`
 - `codex-rs/core/tests/suite/multi_agent_resume.rs`
@@ -174,7 +174,7 @@ Inspect the active manifest with:
 scripts/qwendex codex-patch locations --json
 ```
 
-Codex `0.174.0` shares V2 and V3 worker preparation through `thread_spawn.rs`.
+Codex `0.177.1` shares V2 and V3 worker preparation through `thread_spawn.rs`.
 Qwendex seals role, model, reasoning and service tier on that request and retains
 the depth-two limit, inherited environments, and parent/root turn identity.
 The V2 tool gate still honors upstream's `disable_native_tools` setting, and
@@ -194,9 +194,9 @@ configured role in its V2 fixture while asserting that V2 hides it. Stock Codex
 remains a valid Off-mode recovery binary, but it does not provide those exact
 Qwendex guarantees.
 
-The same patch keeps the V2 tool schema and parser sealed to the same four
-per-child overrides. Its integration coverage proves that child threads cannot
-spawn descendants, child policy stays inherited across fresh and resumed
+The same patch keeps per-child role, model, reasoning, service tier, and
+environment overrides out of the native V2 spawn schema and parser. Its
+integration coverage checks the worker depth limit and inherited policy across fresh and resumed
 threads, passive native roles do not alter V2 children, and no-child waits
 return immediately. It also exercises running-child timeout paths and
 regenerates Codex's config schema for the Qwendex TUI key bindings.

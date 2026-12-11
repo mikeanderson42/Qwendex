@@ -1,5 +1,11 @@
 # Release Notes
 
+## 0.6.12
+
+- Support Codex `0.177.1` and its matching code-mode host.
+- Carry Qdex's V2/V3 worker controls and inherited settings onto the updated
+  Codex tool planner, including the spawn environment and service tier.
+
 ## 0.6.11
 
 - Support Codex `0.174.0`, its hosted worker lifecycle and its shared V2/V3

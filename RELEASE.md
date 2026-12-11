@@ -1,3 +1,11 @@
+# v0.6.12
+
+Qwendex 0.6.12 targets Codex `0.177.1` and its matching code-mode host.
+
+- Preserve Qdex's embedded launch and Manager, Kaveman, and Local controls.
+- Carry the bounded V2/V3 worker policy onto the updated Codex tool planner.
+  Native Qdex workers inherit their environment and service tier.
+
 # v0.6.11
 
 Qwendex 0.6.11 targets Codex `0.174.0` and its matching code-mode host.

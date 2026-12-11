@@ -37,7 +37,7 @@ except ModuleNotFoundError:  # Support direct importlib loading from repository 
     seal_native_reservation_projection = _native_reservation_module.seal_native_reservation_projection
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "0.6.11"
+VERSION = "0.6.12"
 EXEC_PROMPT_MAX_BYTES = 64 * 1024
 CONFIG_DIR = ROOT / "config" / "qwendex"
 DEFAULT_PROJECT_CONFIG = CONFIG_DIR / "qwendex.json"
@@ -933,6 +933,17 @@ CODEX_PATCH_MANIFESTS["0.174.0"] = {
         "path": "codex-rs/hooks/src/engine/failure_policy_tests.rs",
         "anchors": ["StartHookTarget::SubagentStart {"],
     }],
+}
+
+CODEX_PATCH_MANIFESTS["0.177.1"] = {
+    **CODEX_PATCH_MANIFESTS["0.174.0"],
+    "codex_tag": "rust-v0.177.1",
+    "source_anchors": [
+        {**entry, "path": "codex-rs/core/src/config/agent_config_tests.rs"}
+        if entry["path"] == "codex-rs/core/src/config/config_tests.rs"
+        else entry
+        for entry in CODEX_PATCH_MANIFESTS["0.174.0"]["source_anchors"]
+    ],
 }
 
 DEFAULT_CONFIG: dict[str, Any] = {
@@ -5738,6 +5749,8 @@ def codex_source_patch_specs(version: str) -> list[dict[str, Any]]:
     marker = f"// {QWENDEX_CODEX_PATCH_MARKER}"
     if version not in CODEX_PATCH_MANIFESTS:
         return []
+    if version == "0.177.1":
+        return codex_177_source_patch_specs()
     if version == "0.174.0":
         return codex_174_source_patch_specs()
     if version == "0.171.0":
@@ -10249,6 +10262,159 @@ def codex_174_source_patch_specs() -> list[dict[str, Any]]:
     return specs
 
 
+def codex_177_source_patch_specs() -> list[dict[str, Any]]:
+    """Rebase the sealed worker and account-scoped Apps cache contracts."""
+    specs = []
+    for spec in codex_174_source_patch_specs():
+        path = spec["path"]
+        if path == "codex-rs/core/src/config/config_tests.rs":
+            path = "codex-rs/core/src/config/agent_config_tests.rs"
+        replacements = []
+        for old, new in spec["replacements"]:
+            if path.endswith("codex-mcp/src/rmcp_client.rs"):
+                new = new.replace(
+                    """pub(crate) fn has_non_empty_codex_apps_tools_cache(&self) -> bool {
+        self.codex_apps_tools_cache_context
+            .as_ref()
+            .and_then(ConnectorRuntimeContext::current_tools)
+            .is_some_and(|tools| !tools.is_empty())
+""",
+                    """pub(crate) async fn has_non_empty_codex_apps_tools_cache(&self) -> bool {
+        self.apps_startup_snapshot()
+            .await
+            .is_some_and(|snapshot| !snapshot.tools().is_empty())
+""",
+                )
+            elif path.endswith("codex-mcp/src/connection_manager.rs"):
+                new = new.replace(
+                    "fn startup_failure_uses_cached_codex_apps_tools(",
+                    "async fn startup_failure_uses_cached_codex_apps_tools(",
+                ).replace(
+                    "client.has_non_empty_codex_apps_tools_cache()",
+                    "client.has_non_empty_codex_apps_tools_cache().await",
+                ).replace(
+                    "startup_failure_uses_cached_codex_apps_tools(&client, &outcome);",
+                    "startup_failure_uses_cached_codex_apps_tools(&client, &outcome).await;",
+                ).replace(
+                    "                            &outcome,\n                        );",
+                    "                            &outcome,\n                        )\n                        .await;",
+                ).replace(
+                    "startup_failure_uses_cached_codex_apps_tools(&async_managed_client, &outcome);",
+                    "startup_failure_uses_cached_codex_apps_tools(&async_managed_client, &outcome)\n                        .await;",
+                )
+            elif path.endswith("codex-mcp/src/connection_manager_tests.rs"):
+                new = new.replace(
+                    "#[test]\nfn failed_codex_apps_startup_uses_cache",
+                    "#[tokio::test]\nasync fn failed_codex_apps_startup_uses_cache",
+                ).replace(
+                    "        is_ema_authentication_required: false,\n        shutdown:",
+                    "        is_ema_authentication_required: false,\n        http_status: None,\n        shutdown:",
+                ).replace(
+                    "cache_manager.context(codex_home.path().to_path_buf(), cache_key.clone());",
+                    """shared_apps_context(
+        &cache_manager,
+        codex_home.path().to_path_buf(),
+        cache_key.clone(),
+    );""",
+                )
+                new = new.replace(
+                    """    assert!(startup_failure_uses_cached_codex_apps_tools(
+        cached_client,
+        &failed,
+    ));
+    assert!(cached_client.has_non_empty_codex_apps_tools_cache());
+""",
+                    """    assert!(startup_failure_uses_cached_codex_apps_tools(cached_client, &failed).await);
+    assert!(cached_client.has_non_empty_codex_apps_tools_cache().await);
+""",
+                )
+                new = re.sub(
+                    r"    assert!\(!startup_failure_uses_cached_codex_apps_tools\(\n(.*?)^    \)\);",
+                    lambda match: "    assert!(\n        !startup_failure_uses_cached_codex_apps_tools(\n"
+                    + re.sub(r"(?m)^        ", "            ", match[1])
+                    + "        )\n        .await\n    );",
+                    new,
+                    flags=re.M | re.S,
+                ).replace(
+                    """        !startup_failure_uses_cached_codex_apps_tools(
+            cached_client,
+            &authentication_required,
+        )
+        .await
+""",
+                    """        !startup_failure_uses_cached_codex_apps_tools(cached_client, &authentication_required)
+            .await
+""",
+                )
+            elif path.endswith("tools/spec_plan.rs"):
+                if old.startswith("__QWENDEX_REGEX__"):
+                    old = r"__QWENDEX_REGEX__(?m)^        MultiAgentVersion::V2 => \{\n.*?^        \}\n        MultiAgentVersion::V3 => \{\n.*?^        \}\n"
+                    start = new.index("            let model_allowed")
+                    end = new.index("\n        }", start)
+                    new = new[:start] + """            !turn_context.config.multi_agent_v2.disable_native_tools
+                && depth_allowed
+                && model_allows_delegation(turn_context, model_info)""" + new[end:]
+                elif "if !turn_context.config.multi_agent_v2.disable_direct_message {" in old:
+                    old = old.replace("!turn_context.config.multi_agent_v2.disable_direct_message", "!disable_direct_message")
+                    new = new.replace("!turn_context.config.multi_agent_v2.disable_direct_message", "!disable_direct_message")
+                elif "let hide_spawn_agent_metadata" in old:
+                    old = r"__QWENDEX_REGEX__(?m)^                let hide_spawn_agent_metadata =\n.*?^                \}\n"
+                    new = "                // QWENDEX_CODEX_TUI_PATCH_V1: omit the native agent model picker.\n"
+                elif "expose_spawn_agent_model_overrides:" in old:
+                    old = """                            expose_service_tier,
+                            expose_environment_ids: turn_context
+                                .config
+                                .multi_agent_v2
+                                .expose_spawn_agent_environment_ids,
+"""
+                    new = """                            expose_service_tier: false,
+                            expose_environment_ids: false,
+"""
+                    replacements.append((
+                        """                            expose_spawn_agent_model_overrides: turn_context
+                                .config
+                                .multi_agent_v2
+                                .expose_spawn_agent_model_overrides,
+""",
+                        "                            expose_spawn_agent_model_overrides: false,\n",
+                    ))
+            elif path.endswith("multi_agents_v2/spawn.rs") and old.startswith("struct SpawnAgentArgs"):
+                old = old.replace(
+                    "    fork_turns: Option<String>,",
+                    """    #[serde(default, deserialize_with = "deserialize_environment_ids")]
+    environment_ids: Option<Vec<String>>,
+    fork_turns: Option<String>,""",
+                )
+            replacements.append((old, new))
+        if path.endswith("multi_agents_v2/spawn.rs") and any(
+            old.startswith("struct SpawnAgentArgs") for old, _new in replacements
+        ):
+            replacements.extend([
+                ("""    if args.environment_ids.is_some()
+        && !turn
+            .config
+            .multi_agent_v2
+            .expose_spawn_agent_environment_ids
+    {
+        return Err(FunctionCallError::RespondToModel(
+            "environment_ids is disabled".to_string(),
+        ));
+    }
+""", ""),
+                ("        args.environment_ids,\n", "        None,\n"),
+                ("""// Reject explicit null instead of silently falling back to unrestricted inheritance.
+fn deserialize_environment_ids<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Vec<String>>, D::Error> {
+    Vec::deserialize(deserializer).map(Some)
+}
+
+""", ""),
+            ])
+        specs.append({**spec, "path": path, "replacements": replacements})
+    return specs
+
+
 def apply_codex_source_patch(source: Path, version: str, *, dry_run: bool = False) -> dict[str, Any]:
     root = source.expanduser().resolve()
     changes: list[dict[str, Any]] = []
@@ -10287,7 +10453,7 @@ def apply_codex_source_patch(source: Path, version: str, *, dry_run: bool = Fals
     # Keep the rebase fail-closed: validate every source replacement before
     # writing any file.  The 0.147/0.150 contract also requires unique anchors so
     # a broad fragment cannot silently duplicate a patched Rust test.
-    strict_anchor_cardinality = version in {"0.147.0", "0.150.0", "0.153.1", "0.154.0", "0.155.0", "0.157.1", "0.158.0", "0.159.3", "0.164.0", "0.167.1", "0.169.1", "0.171.0", "0.174.0"}
+    strict_anchor_cardinality = version in {"0.147.0", "0.150.0", "0.153.1", "0.154.0", "0.155.0", "0.157.1", "0.158.0", "0.159.3", "0.164.0", "0.167.1", "0.169.1", "0.171.0", "0.174.0", "0.177.1"}
     original_texts: dict[str, str] = {}
     updated_texts: dict[str, str] = {}
     for spec in specs:
