@@ -1,5 +1,15 @@
 # Qwendex Development Decision Log
 
+## 2026-12-11 — Codex 0.177.1
+
+Pin the official `rust-v0.177.1` commit
+`68bee04c62461278e97c4b88a9b04770aaa8539b` and npm `@openai/codex@0.177.1`.
+Apply the existing Qdex depth and model capability checks across both V2 and
+V3 tool planning arms. Keep the native worker spawn schema and parser fixed
+by suppressing upstream per-worker environment and service-tier options.
+Carry the versioned model cache, embedded `--no-daemon` launch, Rust 1.99.1,
+and sandboxed Rusty V8 152.2.0 contract forward with the rebuilt binary pair.
+
 ## 2026-12-07 — Codex 0.174 and Manager/Kaveman
 
 Target official `rust-v0.174.0` at `2d42293d1d32079068f1e4ed8aa70fdbf146ec01`.
