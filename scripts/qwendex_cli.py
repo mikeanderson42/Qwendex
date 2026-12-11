@@ -10296,11 +10296,22 @@ def codex_177_source_patch_specs() -> list[dict[str, Any]]:
                     "startup_failure_uses_cached_codex_apps_tools(&client, &outcome);",
                     "startup_failure_uses_cached_codex_apps_tools(&client, &outcome).await;",
                 ).replace(
-                    "                            &outcome,\n                        );",
-                    "                            &outcome,\n                        )\n                        .await;",
+                    """                    let startup_uses_cached_codex_apps_tools =
+                        startup_failure_uses_cached_codex_apps_tools(
+                            &async_managed_client,
+                            &outcome,
+                        );
+                    if startup_uses_cached_codex_apps_tools {
+""",
+                    """                    if startup_uses_cached_codex_apps_tools
+                        && matches!(&outcome, Err(StartupOutcomeError::Failed { .. }))
+                    {
+""",
                 ).replace(
-                    "startup_failure_uses_cached_codex_apps_tools(&async_managed_client, &outcome);",
-                    "startup_failure_uses_cached_codex_apps_tools(&async_managed_client, &outcome)\n                        .await;",
+                    """                let startup_uses_cached_codex_apps_tools =
+                    startup_failure_uses_cached_codex_apps_tools(&async_managed_client, &outcome);
+""",
+                    "",
                 )
             elif path.endswith("codex-mcp/src/connection_manager_tests.rs"):
                 new = new.replace(
@@ -10386,6 +10397,12 @@ def codex_177_source_patch_specs() -> list[dict[str, Any]]:
     fork_turns: Option<String>,""",
                 )
             replacements.append((old, new))
+        if path.endswith("codex-mcp/src/connection_manager.rs"):
+            outcome = "                let mut outcome = async_managed_client.client().await;\n"
+            replacements.append((outcome, outcome + """                let startup_uses_cached_codex_apps_tools =
+                    startup_failure_uses_cached_codex_apps_tools(&async_managed_client, &outcome)
+                        .await;
+"""))
         if path.endswith("multi_agents_v2/spawn.rs") and any(
             old.startswith("struct SpawnAgentArgs") for old, _new in replacements
         ):
