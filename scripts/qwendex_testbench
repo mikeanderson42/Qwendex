@@ -79,10 +79,10 @@ write_codex_config() {
     cat <<'EOF'
 approval_policy = "never"
 sandbox_mode = "workspace-write"
-persistent_instructions = "Qwendex Test Bench active. QWENDEX_ROOT, QWENDEX_STATE_DB, QWENDEX_RESULTS_ROOT, QWENDEX_EXEC_CWD, and QWENDEX_BENCH_ROOT are set by the launcher. Use Qwendex CLI commands for status, routing, smoke checks, receipts, and manager state."
+developer_instructions = "Qwendex Test Bench active. QWENDEX_ROOT, QWENDEX_STATE_DB, QWENDEX_RESULTS_ROOT, QWENDEX_EXEC_CWD, and QWENDEX_BENCH_ROOT are set by the launcher. Use Qwendex CLI commands for status, routing, smoke checks, receipts, and manager state."
 
-[features]
-multi_agent = true
+[agents]
+enabled = true
 EOF
     printf '\n[projects.%s]\ntrust_level = "trusted"\n' "$(toml_quote "$PROJECT_ROOT")"
     if [[ "$BENCH_ROOT" != "$PROJECT_ROOT" ]]; then

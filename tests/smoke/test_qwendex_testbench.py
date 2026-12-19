@@ -200,6 +200,10 @@ Path(os.environ["QWENDEX_TEST_CODEX_CAPTURE"]).write_text(
         assert str(qwendex_root) not in exported[name]
 
     config = tomllib.loads((bench / "codex_home" / "config.toml").read_text(encoding="utf-8"))
+    assert "Qwendex Test Bench active" in config["developer_instructions"]
+    assert "persistent_instructions" not in config
+    assert "multi_agent" not in config.get("features", {})
+    assert config["agents"]["enabled"] is True
     assert config["projects"] == {
         str(project): {"trust_level": "trusted"},
         str(bench): {"trust_level": "trusted"},

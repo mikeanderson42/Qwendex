@@ -839,7 +839,7 @@ def test_generated_codex_config_has_safe_v2_baseline(tmp_path: Path) -> None:
     features = config["features"]
     v2 = features["multi_agent_v2"]
     assert config["suppress_unstable_features_warning"] is True
-    assert features["multi_agent"] is True
+    assert "multi_agent" not in features  # Codex 0.179 deprecates the V1 switch.
     assert v2["enabled"] is True
     assert v2["max_concurrent_threads_per_session"] == 1
     assert "multi_agent_mode_hint_text" not in v2

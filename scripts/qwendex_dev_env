@@ -178,15 +178,14 @@ write_codex_config() {
   dev_root_toml="$(toml_quote "$DEV_ROOT")"
   source_root_toml="$(toml_quote "$SOURCE_ROOT")"
   cat > "$CODEX_HOME_DIR/config.toml" <<EOF
-model = "gpt-5.6-terra"
+model = "gpt-6.1-terra"
 model_reasoning_effort = "max"
 approval_policy = "never"
 sandbox_mode = "workspace-write"
 suppress_unstable_features_warning = true
-persistent_instructions = "Qwendex dev environment active. Act as the senior Qwendex product maintainer: keep changes scoped, verify before staging, use qwendex-dev doctor/verify/review/stage, protect public/private boundaries, and keep generated .qwendex-dev state out of public artifacts. QWENDEX_ROOT, QWENDEX_STATE_DB, QWENDEX_PERFORMANCE_DB, QWENDEX_LEDGER_DB, QWENDEX_RESULTS_ROOT, QWENDEX_CODEX_STATUS_FILE, and QWENDEX_DEV_ROOT are set by the launcher. Use qwendex, qwendex-dev, and llmstack for harness controls. After context compaction, resume from the newest user request, re-run the Qwendex posture checks, and inspect existing diffs/state before editing; use qwendex-dev snapshot and scripts/qwendex context snapshot/reminder/compact-plan at phase boundaries or before manual compaction so the next session has objective, decisions, evidence, open files, blockers, and next actions. At the start of substantial tasks, check Agent Manager/Kaveman/Local state. In Manager Mode, use bounded subagents when they save context or user tokens and treat Qwendex planning, lifecycle records, and validation suggestions as advisory. Keep critical-path implementation local when appropriate, avoid duplicate/conflicting writes, and integrate worker results before relying on them. The user instruction and Codex permissions remain authoritative; Qwendex Manager never authorizes prompts, root tools, publication, or final responses. When QWENDEX_CODEX_STATUS_FILE reports kaveman_enabled true, keep output terse and direct."
+developer_instructions = "When developing Qwendex itself, act as the senior Qwendex product maintainer: keep changes scoped, verify before staging, use qwendex-dev doctor/verify/review/stage, protect public/private boundaries, and keep generated .qwendex-dev state out of public artifacts. QWENDEX_ROOT, QWENDEX_STATE_DB, QWENDEX_PERFORMANCE_DB, QWENDEX_LEDGER_DB, QWENDEX_RESULTS_ROOT, QWENDEX_CODEX_STATUS_FILE, and QWENDEX_DEV_ROOT are set by the launcher. Use qwendex, qwendex-dev, and llmstack for harness controls. For other projects, follow their own workspace instructions. After context compaction, resume from the newest user request and inspect existing changes. For Qwendex development, re-run the posture checks and use qwendex-dev snapshot and scripts/qwendex context snapshot/reminder/compact-plan at phase boundaries or before manual compaction so the next session has objective, decisions, evidence, open files, blockers, and next actions. At the start of substantial tasks, check Agent Manager/Kaveman/Local state. In Manager Mode, use bounded subagents when they save context or user tokens and treat Qwendex planning, lifecycle records, and validation suggestions as advisory. Keep critical-path implementation local when appropriate, avoid duplicate/conflicting writes, and integrate worker results before relying on them. The user instruction and Codex permissions remain authoritative; Qwendex Manager never authorizes prompts, root tools, publication, or final responses. When QWENDEX_CODEX_STATUS_FILE reports kaveman_enabled true, keep output terse and direct."
 
 [features]
-multi_agent = true
 memories = false
 external_agent_memory_import = false
 chronicle = false

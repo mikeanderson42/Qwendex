@@ -1462,7 +1462,11 @@ def test_qwendex_dev_env_same_root_writes_one_parseable_project_table(tmp_path):
     config_path = checkout / ".qwendex-dev" / "codex_home" / "config.toml"
     config_text = config_path.read_text(encoding="utf-8")
     config = tomllib.loads(config_text)
-    assert config["model"] == "gpt-5.6-terra"
+    assert config["model"] == "gpt-6.1-terra"
+    assert "senior Qwendex product maintainer" in config["developer_instructions"]
+    assert "persistent_instructions" not in config
+    assert "multi_agent" not in config["features"]
+    assert config["features"]["multi_agent_v2"]["enabled"] is True
     assert config["model_reasoning_effort"] == "max"
     assert config["features"]["memories"] is False
     assert config["features"]["external_agent_memory_import"] is False

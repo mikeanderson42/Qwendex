@@ -109,6 +109,11 @@ have an executable `codex-code-mode-host` companion in the same directory; the
 wrapper blocks before launch when that Codex 0.179.0 runtime contract is
 incomplete.
 
+New Qdex generations default to `gpt-6.1-terra` with `max` reasoning effort.
+Use `qdex -m <model>` to select a different model for a launch. The generated
+home uses Codex's `developer_instructions` setting and enables the V2 agent
+runtime directly. The test bench uses `agents.enabled` for native delegation.
+
 The isolated Qwendex Codex home links the operator's authentication file for
 login continuity. Its version cache and installation identity are local copies,
 so Qdex version checks cannot rewrite the upstream Codex home's cache.

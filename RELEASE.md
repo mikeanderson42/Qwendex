@@ -2,6 +2,8 @@
 
 Qwendex 0.6.13 targets Codex `0.179.0` and its matching code-mode host.
 
+- Start new Qdex generations on `gpt-6.1-terra` with the existing `max`
+  reasoning effort. Use `qdex -m <model>` to override the default.
 - Preserve the Codex reconnect policy when Qdex uses cached Apps tools.
   Startup events and the summary share one cache lookup.
 - Keep the embedded Qdex launch, Manager, Kaveman and Local controls, and

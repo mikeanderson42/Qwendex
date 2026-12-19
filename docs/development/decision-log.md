@@ -9,6 +9,11 @@ embedded Qdex launch and inherited worker settings. Reuse the account-scoped
 Apps cache decision across startup events and the summary, preserve cancellation
 and authentication errors, and honor the upstream reconnect policy.
 
+Use `gpt-6.1-terra` for new Qdex generations. The previous default opens a
+migration prompt in Codex 0.179.0. Preserve the existing `max` effort and
+explicit model selection. Use `developer_instructions` in both generated
+homes and retire the deprecated V1 feature switch.
+
 ## 2026-12-11 — Codex 0.177.1
 
 Pin the official `rust-v0.177.1` commit

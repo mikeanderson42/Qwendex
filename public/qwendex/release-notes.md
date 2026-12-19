@@ -2,6 +2,8 @@
 
 ## 0.6.13
 
+- Default new Qdex generations to `gpt-6.1-terra` with `max` effort and
+  use the supported Codex instruction and agent settings.
 - Update the installer and native Codex and code-mode host pair to `0.179.0`.
 - Keep cached Apps startup status consistent across events and the startup
   summary. Respect the Codex reconnect policy, including requests that
