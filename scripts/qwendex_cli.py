@@ -229,7 +229,10 @@ READ_ONLY_AGENT_PROFILES = {
     "reviewer",
     "verifier",
 }
-ROOT_ONLY_AGENT_TOOLS = {"spawn_agent", "close_agent", "wait_agent", "resume_agent", "agent_ledger_update_status"}
+ROOT_ONLY_AGENT_TOOLS = {
+    "spawn_agent", "close_agent", "wait_agent", "resume_agent", "agent_ledger_update_status",
+    "followup_task", "interrupt_agent",
+}
 WRITE_TOOL_NAMES = {"write", "edit", "apply_patch", "create_file", "delete_file", "move_file"}
 NON_FILESYSTEM_CONTROL_TOOL_NAMES = {"create_goal", "update_goal", "update_plan"}
 READ_ONLY_NON_SHELL_TOOL_NAMES = {
@@ -3653,7 +3656,7 @@ def row_to_file_lock(row: sqlite3.Row | None) -> dict[str, Any] | None:
 
 
 def artifact_for_kind(artifacts: list[Any], suffix: str) -> str:
-    for item in artifacts:
+    for item in reversed(artifacts):
         text = str(item or "")
         if text.endswith(suffix):
             return text
@@ -3976,6 +3979,9 @@ def write_agent_output_artifacts(
     ).expanduser().resolve(strict=False)
     run_dir = artifact_root / "runs" / run_id
     agent_dir = run_dir / safe_agent_id
+    followups = (session.get("context_packet") or {}).get("native_followups")
+    if followups:
+        agent_dir /= f"followup-{len(followups)}"
     agent_dir.mkdir(parents=True, exist_ok=True)
     raw_path = agent_dir / "raw-output.md"
     compact_path = agent_dir / "compact-report.json"
@@ -13432,6 +13438,92 @@ def owner_manager_intent_from_env() -> tuple[str, str, bool]:
     return intent, reservation, invalid
 
 
+def resume_manager_native_worker(
+    conn: sqlite3.Connection,
+    event: Mapping[str, Any],
+    decision: Mapping[str, Any],
+    policy: Mapping[str, Any],
+    *,
+    route_digest: str,
+    intent_digest: str,
+    reservation_id: str,
+) -> dict[str, Any]:
+    """Account for a root V2 follow-up under the same lock as a fresh spawn."""
+    arguments = event.get("tool_input")
+    tool_id = str(event.get("tool_use_id") or "").strip()
+    launch = decision.get("launch_ledger_id") or decision.get("ledger_id")
+    root = event.get("session_id")
+    rejected = {
+        "decision": "block",
+        "event": "manager.followup_unbound",
+        "reason": "Follow-up requires one read-only worker bound to this Manager launch.",
+    }
+    if (
+        not tool_id or not launch or not root
+        or not isinstance(arguments, Mapping) or set(arguments) != {"target", "message"}
+        or not all(isinstance(value, str) and value.strip() for value in arguments.values())
+    ):
+        return rejected
+    target = arguments["target"]
+    rows = conn.execute(
+        """
+        SELECT * FROM qwendex_agent_sessions
+        WHERE repo_root = ? AND policy_hash = ? AND origin = 'qwendex'
+          AND status IN ('active', 'completed')
+          AND json_extract(context_packet_json, '$.launch_ledger_id') = ?
+        """,
+        (decision["repo_root"], decision["policy_hash"], launch),
+    )
+    matches = []
+    for row in rows:
+        session = row_to_agent_session(row)
+        packet = session["context_packet"]
+        task = packet.get("native_task_name", "")
+        if (
+            packet.get("runtime") == "native_v2"
+            and packet.get("root_session_id") == root
+            and packet.get("owner_route_binding_digest", "") == route_digest
+            and packet.get("manager_intent_digest", "") == intent_digest
+            and packet.get("owner_reservation_id", "") == reservation_id
+            and manager_session_is_read_only(session)
+            and target in {session["agent_id"], task, task.removeprefix("/root/")}
+        ):
+            matches.append(session)
+    if len(matches) != 1:
+        return rejected
+    worker = matches[0]
+    packet = worker["context_packet"]
+    followups = packet.setdefault("native_followups", {})
+    if worker["status"] == "active" or tool_id in followups:
+        return {"event": "manager.followup_already_observed"}
+    cap = native_worker_cap(decision.get("agent_plan") or {}, policy)
+    if native_worker_count(conn) >= cap:
+        return {
+            "decision": "block", "event": "manager.capacity_reached",
+            "reason": "No native worker slot is available for this follow-up.",
+        }
+    if intent_digest and conn.execute(
+        """SELECT 1 FROM qwendex_agent_sessions
+           WHERE origin = 'qwendex' AND status IN ('reserved', 'active', 'close_requested')
+             AND json_extract(context_packet_json, '$.manager_intent_digest') = ?""",
+        (intent_digest,),
+    ).fetchone():
+        return rejected
+    # Codex reuses the thread and does not emit another SubagentStart.
+    # The next distinct worker stop fills in this turn's identity.
+    followups[tool_id] = ""
+    conn.execute(
+        "UPDATE qwendex_agent_sessions SET context_packet_json = ? WHERE agent_id = ?",
+        (json_dumps(packet), worker["agent_id"]),
+    )
+    transition_agent_session(
+        conn, agent_id=worker["agent_id"], status="active", validation_status="pending",
+        now=utc_now(), reason="native_followup", final_report_present=False,
+    )
+    conn.commit()
+    return {"event": "manager.native_followup_resumed", "agent_id": worker["agent_id"]}
+
+
 def reserve_manager_native_spawn(
     config: Mapping[str, Any],
     event: Mapping[str, Any],
@@ -13463,7 +13555,8 @@ def reserve_manager_native_spawn(
         for item in list(plan.get("assignments") or [])
         if isinstance(item, Mapping)
     ]
-    if str(decision.get("selected_route") or "") != "manager_subagents" or not assignments:
+    followup = normalized_event_tool_name(event_tool_name(event)) == "followup_task"
+    if not followup and (str(decision.get("selected_route") or "") != "manager_subagents" or not assignments):
         return {
             "decision": "block",
             "event": "manager.unplanned_spawn_rejected",
@@ -13485,6 +13578,11 @@ def reserve_manager_native_spawn(
                 "reason": "Qwendex manager state remained busy during native spawn admission.",
                 "busy_error": busy_error,
             }
+        if followup:
+            return resume_manager_native_worker(
+                conn, event, decision, agent_policy, route_digest=owner_route_binding_digest,
+                intent_digest=owner_manager_intent_digest, reservation_id=owner_reservation_id,
+            )
         rows = conn.execute(
             """
             SELECT * FROM qwendex_agent_sessions
@@ -15320,7 +15418,7 @@ def pre_tool_gate(config: Mapping[str, Any], event: Mapping[str, Any], agent_pol
     write_attempt = False if allowlisted_inspection else (
         event_is_write_attempt(tool, command) or managed_shell_event
     )
-    if manager_mode_active and codex_root and tool_key == "spawn_agent":
+    if manager_mode_active and codex_root and tool_key in {"spawn_agent", "followup_task"}:
         strict_reservation = native_reservation_is_strict(agent_policy)
         try:
             spawn_resolution = resolve_manager_decision(
@@ -15827,6 +15925,26 @@ def evaluate_agent_hook(
                         if row is not None and str(session.get("status") or "") in AGENT_TERMINAL_STATUSES:
                             advisories.append("duplicate terminal worker stop ignored")
                             lifecycle_mutation_allowed = False
+                        packet = session.get("context_packet") or {}
+                        followups = packet.get("native_followups")
+                        if lifecycle_mutation_allowed and followups:
+                            turn = str(event.get("turn_id") or "")
+                            pending = [key for key, value in followups.items() if not value]
+                            if (
+                                len(pending) != 1 or not turn or turn == packet.get("native_turn_id")
+                                or turn in followups.values()
+                                or event.get("session_id") != packet.get("native_session_id")
+                                or packet.get("launch_ledger_id") != os.environ.get("QWENDEX_MANAGER_LEDGER_ID")
+                                or session.get("policy_hash") != os.environ.get("QWENDEX_MANAGER_POLICY_HASH")
+                            ):
+                                advisories.append("stale or unbound follow-up stop ignored")
+                                lifecycle_mutation_allowed = False
+                            else:
+                                followups[pending[0]] = turn
+                                conn.execute(
+                                    "UPDATE qwendex_agent_sessions SET context_packet_json = ? WHERE agent_id = ?",
+                                    (json_dumps(packet), agent_id),
+                                )
                     if (
                         final_status.get("status") == "completed"
                         and session_is_verifier(session)

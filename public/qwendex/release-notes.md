@@ -8,6 +8,8 @@
 - Keep cached Apps startup status consistent across events and the startup
   summary. Respect the Codex reconnect policy, including requests that
   disable background reconnects.
+- Keep Manager follow-ups read-only and retain separate results when the
+  root asks a completed worker to check again.
 
 ## 0.6.12
 

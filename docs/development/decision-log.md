@@ -14,6 +14,12 @@ migration prompt in Codex 0.179.0. Preserve the existing `max` effort and
 explicit model selection. Use `developer_instructions` in both generated
 homes and retire the deprecated V1 feature switch.
 
+Account for Codex V2 follow-ups at the root tool call. A worker can run a
+second turn without a second startup hook. Reuse the original read-only
+identity, check capacity under the spawn lock, and retain separate results
+for distinct worker turns. Keep ordinary planning advisory and enforce
+strict reservation at tool admission for owner integrations.
+
 ## 2026-12-11 — Codex 0.177.1
 
 Pin the official `rust-v0.177.1` commit

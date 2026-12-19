@@ -8,6 +8,8 @@ Qwendex 0.6.13 targets Codex `0.179.0` and its matching code-mode host.
   Startup events and the summary share one cache lookup.
 - Keep the embedded Qdex launch, Manager, Kaveman and Local controls, and
   inherited worker settings on the new Codex build.
+- Keep Manager follow-ups read-only and retain separate results when the
+  root asks a completed worker to check again.
 
 # v0.6.12
 
