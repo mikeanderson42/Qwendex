@@ -37,7 +37,7 @@ except ModuleNotFoundError:  # Support direct importlib loading from repository 
     seal_native_reservation_projection = _native_reservation_module.seal_native_reservation_projection
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "0.6.12"
+VERSION = "0.6.13"
 EXEC_PROMPT_MAX_BYTES = 64 * 1024
 CONFIG_DIR = ROOT / "config" / "qwendex"
 DEFAULT_PROJECT_CONFIG = CONFIG_DIR / "qwendex.json"
@@ -944,6 +944,16 @@ CODEX_PATCH_MANIFESTS["0.177.1"] = {
         else entry
         for entry in CODEX_PATCH_MANIFESTS["0.174.0"]["source_anchors"]
     ],
+}
+
+CODEX_PATCH_MANIFESTS["0.177.3"] = {
+    **CODEX_PATCH_MANIFESTS["0.177.1"],
+    "codex_tag": "rust-v0.177.3",
+}
+
+CODEX_PATCH_MANIFESTS["0.179.0"] = {
+    **CODEX_PATCH_MANIFESTS["0.177.3"],
+    "codex_tag": "rust-v0.179.0",
 }
 
 DEFAULT_CONFIG: dict[str, Any] = {
@@ -5749,8 +5759,8 @@ def codex_source_patch_specs(version: str) -> list[dict[str, Any]]:
     marker = f"// {QWENDEX_CODEX_PATCH_MARKER}"
     if version not in CODEX_PATCH_MANIFESTS:
         return []
-    if version == "0.177.1":
-        return codex_177_source_patch_specs()
+    if version in {"0.177.1", "0.177.3", "0.179.0"}:
+        return codex_177_source_patch_specs(version)
     if version == "0.174.0":
         return codex_174_source_patch_specs()
     if version == "0.171.0":
@@ -10262,7 +10272,7 @@ def codex_174_source_patch_specs() -> list[dict[str, Any]]:
     return specs
 
 
-def codex_177_source_patch_specs() -> list[dict[str, Any]]:
+def codex_177_source_patch_specs(version: str) -> list[dict[str, Any]]:
     """Rebase the sealed worker and account-scoped Apps cache contracts."""
     specs = []
     for spec in codex_174_source_patch_specs():
@@ -10286,6 +10296,19 @@ def codex_177_source_patch_specs() -> list[dict[str, Any]]:
 """,
                 )
             elif path.endswith("codex-mcp/src/connection_manager.rs"):
+                if version == "0.179.0" and "reconnect_failed_startup" in old:
+                    # Preserve the upstream opt-out when carrying cache readiness
+                    # into the startup summary.
+                    old = old.replace(
+                        "if matches!(&outcome, Err(StartupOutcomeError::Failed { .. })) {",
+                        """if startup_policy != McpStartupPolicy::EagerWithoutAppsReconnect
+                    && matches!(&outcome, Err(StartupOutcomeError::Failed { .. }))
+                {""",
+                    )
+                    new = old.replace(
+                        "(server_key, outcome)",
+                        "(server_key, outcome, startup_uses_cached_codex_apps_tools)",
+                    )
                 new = new.replace(
                     "fn startup_failure_uses_cached_codex_apps_tools(",
                     "async fn startup_failure_uses_cached_codex_apps_tools(",
@@ -10328,6 +10351,8 @@ def codex_177_source_patch_specs() -> list[dict[str, Any]]:
         cache_key.clone(),
     );""",
                 )
+                if version == "0.179.0":
+                    new = new.replace("        http_status: None,\n", "        http_status: None,\n        retryable_since: None,\n")
                 new = new.replace(
                     """    assert!(startup_failure_uses_cached_codex_apps_tools(
         cached_client,
@@ -10389,6 +10414,29 @@ def codex_177_source_patch_specs() -> list[dict[str, Any]]:
 """,
                         "                            expose_spawn_agent_model_overrides: false,\n",
                     ))
+            elif version == "0.179.0" and path.endswith("agent/host/spawn_tests.rs"):
+                if "let child_config = child.config().await;" in new:
+                    # The invoking step can override the turn's initial settings.
+                    new = new[:new.index("    assert_eq!(")] + """    let settings = &call.step_context.settings;
+    assert_eq!(
+        child_config.model.as_deref(),
+        Some(settings.model_info.slug.as_str())
+    );
+    assert_eq!(
+        child_config.model_reasoning_effort,
+        settings.effective_reasoning_effort()
+    );
+"""
+            elif version == "0.179.0" and path.endswith("multi_agents_tests.rs"):
+                new = new.replace(
+                    "session.services.agent_control = Arc::new(manager.agent_control());",
+                    "set_agent_control(&mut session, manager.agent_control());",
+                )
+            elif version == "0.179.0" and path.endswith("agent/child_config.rs"):
+                new = new.replace(
+                    "turn.multi_agent_version == MultiAgentVersion::V2",
+                    "turn.multi_agent_version.uses_v2_runtime()",
+                )
             elif path.endswith("multi_agents_v2/spawn.rs") and old.startswith("struct SpawnAgentArgs"):
                 old = old.replace(
                     "    fork_turns: Option<String>,",
@@ -10397,7 +10445,30 @@ def codex_177_source_patch_specs() -> list[dict[str, Any]]:
     fork_turns: Option<String>,""",
                 )
             replacements.append((old, new))
-        if path.endswith("codex-mcp/src/connection_manager.rs"):
+        if version == "0.179.0" and path.endswith("tools/spec_plan_tests.rs"):
+            replacements.extend([
+                (
+                    """    for property in ["model", "reasoning_effort"] {
+        assert!(spawn_agent_properties.contains_key(property));
+    }
+""",
+                    """    for property in ["message", "task_name", "fork_turns"] {
+        assert!(spawn_agent_properties.contains_key(property));
+    }
+    for property in ["model", "reasoning_effort", "environment_ids"] {
+        assert!(!spawn_agent_properties.contains_key(property));
+    }
+""",
+                ),
+                (
+                    "        assert_eq!(plan.can_manage_children, supports_delegation);\n",
+                    "        assert!(!plan.can_manage_children);\n",
+                ),
+            ])
+        if path.endswith("codex-mcp/src/connection_manager.rs") and (
+            version == "0.177.1"
+            or any("let status = match &outcome" in old for old, _new in replacements)
+        ):
             outcome = "                let mut outcome = async_managed_client.client().await;\n"
             replacements.append((outcome, outcome + """                let startup_uses_cached_codex_apps_tools =
                     startup_failure_uses_cached_codex_apps_tools(&async_managed_client, &outcome)
@@ -10470,7 +10541,7 @@ def apply_codex_source_patch(source: Path, version: str, *, dry_run: bool = Fals
     # Keep the rebase fail-closed: validate every source replacement before
     # writing any file.  The 0.147/0.150 contract also requires unique anchors so
     # a broad fragment cannot silently duplicate a patched Rust test.
-    strict_anchor_cardinality = version in {"0.147.0", "0.150.0", "0.153.1", "0.154.0", "0.155.0", "0.157.1", "0.158.0", "0.159.3", "0.164.0", "0.167.1", "0.169.1", "0.171.0", "0.174.0", "0.177.1"}
+    strict_anchor_cardinality = version in {"0.147.0", "0.150.0", "0.153.1", "0.154.0", "0.155.0", "0.157.1", "0.158.0", "0.159.3", "0.164.0", "0.167.1", "0.169.1", "0.171.0", "0.174.0", "0.177.1", "0.177.3", "0.179.0"}
     original_texts: dict[str, str] = {}
     updated_texts: dict[str, str] = {}
     for spec in specs:

@@ -1,5 +1,12 @@
 # Release Notes
 
+## 0.6.13
+
+- Update the installer and native Codex and code-mode host pair to `0.179.0`.
+- Keep cached Apps startup status consistent across events and the startup
+  summary. Respect the Codex reconnect policy, including requests that
+  disable background reconnects.
+
 ## 0.6.12
 
 - Support Codex `0.177.1` and its matching code-mode host.

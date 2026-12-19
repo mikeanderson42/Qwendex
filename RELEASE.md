@@ -1,3 +1,12 @@
+# v0.6.13
+
+Qwendex 0.6.13 targets Codex `0.179.0` and its matching code-mode host.
+
+- Preserve the Codex reconnect policy when Qdex uses cached Apps tools.
+  Startup events and the summary share one cache lookup.
+- Keep the embedded Qdex launch, Manager, Kaveman and Local controls, and
+  inherited worker settings on the new Codex build.
+
 # v0.6.12
 
 Qwendex 0.6.12 targets Codex `0.177.1` and its matching code-mode host.
