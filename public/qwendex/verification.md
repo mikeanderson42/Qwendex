@@ -79,7 +79,9 @@ The live gate contracts are:
 - `live_reliability`: the validator parses JSON or SSE assistant output and
   accepts only an exact normalized `QWENDEX_OK`, never prompt echo or a
   substring match.
-- `live_codex_acceptance`: a fresh isolated Codex home completes one to three
+- `live_codex_acceptance` asks the model to run one shell command, stop at
+  exit code zero and return stdout as plain text. The validator requires a
+  fresh isolated Codex home that completes one to three
   bounded successful shell-tool commands producing `TOOL_OK`, emits an exact
   final `TOOL_OK`, leaves a decoy normal home/XDG tree unchanged, and uses the
   exact executable digest and size recorded by the validated Codex build.

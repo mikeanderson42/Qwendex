@@ -16,8 +16,10 @@ from typing import Any
 
 
 PROMPT = (
-    "Use the shell tool exactly once to run printf TOOL_OK. "
-    "After it succeeds, reply exactly TOOL_OK."
+    "Run `printf TOOL_OK` once with the shell tool. "
+    "When the tool returns exit code 0, stop using tools immediately. "
+    "Send the command's standard output as your final answer in plain text, "
+    "with no formatting or explanation. Never repeat the command."
 )
 
 
