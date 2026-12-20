@@ -37,7 +37,7 @@ except ModuleNotFoundError:  # Support direct importlib loading from repository 
     seal_native_reservation_projection = _native_reservation_module.seal_native_reservation_projection
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "0.6.12"
+VERSION = "0.6.13"
 EXEC_PROMPT_MAX_BYTES = 64 * 1024
 CONFIG_DIR = ROOT / "config" / "qwendex"
 DEFAULT_PROJECT_CONFIG = CONFIG_DIR / "qwendex.json"
@@ -229,7 +229,10 @@ READ_ONLY_AGENT_PROFILES = {
     "reviewer",
     "verifier",
 }
-ROOT_ONLY_AGENT_TOOLS = {"spawn_agent", "close_agent", "wait_agent", "resume_agent", "agent_ledger_update_status"}
+ROOT_ONLY_AGENT_TOOLS = {
+    "spawn_agent", "close_agent", "wait_agent", "resume_agent", "agent_ledger_update_status",
+    "followup_task", "interrupt_agent",
+}
 WRITE_TOOL_NAMES = {"write", "edit", "apply_patch", "create_file", "delete_file", "move_file"}
 NON_FILESYSTEM_CONTROL_TOOL_NAMES = {"create_goal", "update_goal", "update_plan"}
 READ_ONLY_NON_SHELL_TOOL_NAMES = {
@@ -944,6 +947,16 @@ CODEX_PATCH_MANIFESTS["0.177.1"] = {
         else entry
         for entry in CODEX_PATCH_MANIFESTS["0.174.0"]["source_anchors"]
     ],
+}
+
+CODEX_PATCH_MANIFESTS["0.177.3"] = {
+    **CODEX_PATCH_MANIFESTS["0.177.1"],
+    "codex_tag": "rust-v0.177.3",
+}
+
+CODEX_PATCH_MANIFESTS["0.179.0"] = {
+    **CODEX_PATCH_MANIFESTS["0.177.3"],
+    "codex_tag": "rust-v0.179.0",
 }
 
 DEFAULT_CONFIG: dict[str, Any] = {
@@ -3643,7 +3656,7 @@ def row_to_file_lock(row: sqlite3.Row | None) -> dict[str, Any] | None:
 
 
 def artifact_for_kind(artifacts: list[Any], suffix: str) -> str:
-    for item in artifacts:
+    for item in reversed(artifacts):
         text = str(item or "")
         if text.endswith(suffix):
             return text
@@ -3966,6 +3979,9 @@ def write_agent_output_artifacts(
     ).expanduser().resolve(strict=False)
     run_dir = artifact_root / "runs" / run_id
     agent_dir = run_dir / safe_agent_id
+    followups = (session.get("context_packet") or {}).get("native_followups")
+    if followups:
+        agent_dir /= f"followup-{len(followups)}"
     agent_dir.mkdir(parents=True, exist_ok=True)
     raw_path = agent_dir / "raw-output.md"
     compact_path = agent_dir / "compact-report.json"
@@ -5749,8 +5765,8 @@ def codex_source_patch_specs(version: str) -> list[dict[str, Any]]:
     marker = f"// {QWENDEX_CODEX_PATCH_MARKER}"
     if version not in CODEX_PATCH_MANIFESTS:
         return []
-    if version == "0.177.1":
-        return codex_177_source_patch_specs()
+    if version in {"0.177.1", "0.177.3", "0.179.0"}:
+        return codex_177_source_patch_specs(version)
     if version == "0.174.0":
         return codex_174_source_patch_specs()
     if version == "0.171.0":
@@ -10262,7 +10278,7 @@ def codex_174_source_patch_specs() -> list[dict[str, Any]]:
     return specs
 
 
-def codex_177_source_patch_specs() -> list[dict[str, Any]]:
+def codex_177_source_patch_specs(version: str) -> list[dict[str, Any]]:
     """Rebase the sealed worker and account-scoped Apps cache contracts."""
     specs = []
     for spec in codex_174_source_patch_specs():
@@ -10286,6 +10302,19 @@ def codex_177_source_patch_specs() -> list[dict[str, Any]]:
 """,
                 )
             elif path.endswith("codex-mcp/src/connection_manager.rs"):
+                if version == "0.179.0" and "reconnect_failed_startup" in old:
+                    # Preserve the upstream opt-out when carrying cache readiness
+                    # into the startup summary.
+                    old = old.replace(
+                        "if matches!(&outcome, Err(StartupOutcomeError::Failed { .. })) {",
+                        """if startup_policy != McpStartupPolicy::EagerWithoutAppsReconnect
+                    && matches!(&outcome, Err(StartupOutcomeError::Failed { .. }))
+                {""",
+                    )
+                    new = old.replace(
+                        "(server_key, outcome)",
+                        "(server_key, outcome, startup_uses_cached_codex_apps_tools)",
+                    )
                 new = new.replace(
                     "fn startup_failure_uses_cached_codex_apps_tools(",
                     "async fn startup_failure_uses_cached_codex_apps_tools(",
@@ -10328,6 +10357,8 @@ def codex_177_source_patch_specs() -> list[dict[str, Any]]:
         cache_key.clone(),
     );""",
                 )
+                if version == "0.179.0":
+                    new = new.replace("        http_status: None,\n", "        http_status: None,\n        retryable_since: None,\n")
                 new = new.replace(
                     """    assert!(startup_failure_uses_cached_codex_apps_tools(
         cached_client,
@@ -10389,6 +10420,29 @@ def codex_177_source_patch_specs() -> list[dict[str, Any]]:
 """,
                         "                            expose_spawn_agent_model_overrides: false,\n",
                     ))
+            elif version == "0.179.0" and path.endswith("agent/host/spawn_tests.rs"):
+                if "let child_config = child.config().await;" in new:
+                    # The invoking step can override the turn's initial settings.
+                    new = new[:new.index("    assert_eq!(")] + """    let settings = &call.step_context.settings;
+    assert_eq!(
+        child_config.model.as_deref(),
+        Some(settings.model_info.slug.as_str())
+    );
+    assert_eq!(
+        child_config.model_reasoning_effort,
+        settings.effective_reasoning_effort()
+    );
+"""
+            elif version == "0.179.0" and path.endswith("multi_agents_tests.rs"):
+                new = new.replace(
+                    "session.services.agent_control = Arc::new(manager.agent_control());",
+                    "set_agent_control(&mut session, manager.agent_control());",
+                )
+            elif version == "0.179.0" and path.endswith("agent/child_config.rs"):
+                new = new.replace(
+                    "turn.multi_agent_version == MultiAgentVersion::V2",
+                    "turn.multi_agent_version.uses_v2_runtime()",
+                )
             elif path.endswith("multi_agents_v2/spawn.rs") and old.startswith("struct SpawnAgentArgs"):
                 old = old.replace(
                     "    fork_turns: Option<String>,",
@@ -10397,7 +10451,30 @@ def codex_177_source_patch_specs() -> list[dict[str, Any]]:
     fork_turns: Option<String>,""",
                 )
             replacements.append((old, new))
-        if path.endswith("codex-mcp/src/connection_manager.rs"):
+        if version == "0.179.0" and path.endswith("tools/spec_plan_tests.rs"):
+            replacements.extend([
+                (
+                    """    for property in ["model", "reasoning_effort"] {
+        assert!(spawn_agent_properties.contains_key(property));
+    }
+""",
+                    """    for property in ["message", "task_name", "fork_turns"] {
+        assert!(spawn_agent_properties.contains_key(property));
+    }
+    for property in ["model", "reasoning_effort", "environment_ids"] {
+        assert!(!spawn_agent_properties.contains_key(property));
+    }
+""",
+                ),
+                (
+                    "        assert_eq!(plan.can_manage_children, supports_delegation);\n",
+                    "        assert!(!plan.can_manage_children);\n",
+                ),
+            ])
+        if path.endswith("codex-mcp/src/connection_manager.rs") and (
+            version == "0.177.1"
+            or any("let status = match &outcome" in old for old, _new in replacements)
+        ):
             outcome = "                let mut outcome = async_managed_client.client().await;\n"
             replacements.append((outcome, outcome + """                let startup_uses_cached_codex_apps_tools =
                     startup_failure_uses_cached_codex_apps_tools(&async_managed_client, &outcome)
@@ -10470,7 +10547,7 @@ def apply_codex_source_patch(source: Path, version: str, *, dry_run: bool = Fals
     # Keep the rebase fail-closed: validate every source replacement before
     # writing any file.  The 0.147/0.150 contract also requires unique anchors so
     # a broad fragment cannot silently duplicate a patched Rust test.
-    strict_anchor_cardinality = version in {"0.147.0", "0.150.0", "0.153.1", "0.154.0", "0.155.0", "0.157.1", "0.158.0", "0.159.3", "0.164.0", "0.167.1", "0.169.1", "0.171.0", "0.174.0", "0.177.1"}
+    strict_anchor_cardinality = version in {"0.147.0", "0.150.0", "0.153.1", "0.154.0", "0.155.0", "0.157.1", "0.158.0", "0.159.3", "0.164.0", "0.167.1", "0.169.1", "0.171.0", "0.174.0", "0.177.1", "0.177.3", "0.179.0"}
     original_texts: dict[str, str] = {}
     updated_texts: dict[str, str] = {}
     for spec in specs:
@@ -13361,6 +13438,92 @@ def owner_manager_intent_from_env() -> tuple[str, str, bool]:
     return intent, reservation, invalid
 
 
+def resume_manager_native_worker(
+    conn: sqlite3.Connection,
+    event: Mapping[str, Any],
+    decision: Mapping[str, Any],
+    policy: Mapping[str, Any],
+    *,
+    route_digest: str,
+    intent_digest: str,
+    reservation_id: str,
+) -> dict[str, Any]:
+    """Account for a root V2 follow-up under the same lock as a fresh spawn."""
+    arguments = event.get("tool_input")
+    tool_id = str(event.get("tool_use_id") or "").strip()
+    launch = decision.get("launch_ledger_id") or decision.get("ledger_id")
+    root = event.get("session_id")
+    rejected = {
+        "decision": "block",
+        "event": "manager.followup_unbound",
+        "reason": "Follow-up requires one read-only worker bound to this Manager launch.",
+    }
+    if (
+        not tool_id or not launch or not root
+        or not isinstance(arguments, Mapping) or set(arguments) != {"target", "message"}
+        or not all(isinstance(value, str) and value.strip() for value in arguments.values())
+    ):
+        return rejected
+    target = arguments["target"]
+    rows = conn.execute(
+        """
+        SELECT * FROM qwendex_agent_sessions
+        WHERE repo_root = ? AND policy_hash = ? AND origin = 'qwendex'
+          AND status IN ('active', 'completed')
+          AND json_extract(context_packet_json, '$.launch_ledger_id') = ?
+        """,
+        (decision["repo_root"], decision["policy_hash"], launch),
+    )
+    matches = []
+    for row in rows:
+        session = row_to_agent_session(row)
+        packet = session["context_packet"]
+        task = packet.get("native_task_name", "")
+        if (
+            packet.get("runtime") == "native_v2"
+            and packet.get("root_session_id") == root
+            and packet.get("owner_route_binding_digest", "") == route_digest
+            and packet.get("manager_intent_digest", "") == intent_digest
+            and packet.get("owner_reservation_id", "") == reservation_id
+            and manager_session_is_read_only(session)
+            and (target in {session["agent_id"], task} or task == "/".join(("", "root", target)))
+        ):
+            matches.append(session)
+    if len(matches) != 1:
+        return rejected
+    worker = matches[0]
+    packet = worker["context_packet"]
+    followups = packet.setdefault("native_followups", {})
+    if worker["status"] == "active" or tool_id in followups:
+        return {"event": "manager.followup_already_observed"}
+    cap = native_worker_cap(decision.get("agent_plan") or {}, policy)
+    if native_worker_count(conn) >= cap:
+        return {
+            "decision": "block", "event": "manager.capacity_reached",
+            "reason": "No native worker slot is available for this follow-up.",
+        }
+    if intent_digest and conn.execute(
+        """SELECT 1 FROM qwendex_agent_sessions
+           WHERE origin = 'qwendex' AND status IN ('reserved', 'active', 'close_requested')
+             AND json_extract(context_packet_json, '$.manager_intent_digest') = ?""",
+        (intent_digest,),
+    ).fetchone():
+        return rejected
+    # Codex reuses the thread and does not emit another SubagentStart.
+    # The next distinct worker stop fills in this turn's identity.
+    followups[tool_id] = ""
+    conn.execute(
+        "UPDATE qwendex_agent_sessions SET context_packet_json = ? WHERE agent_id = ?",
+        (json_dumps(packet), worker["agent_id"]),
+    )
+    transition_agent_session(
+        conn, agent_id=worker["agent_id"], status="active", validation_status="pending",
+        now=utc_now(), reason="native_followup", final_report_present=False,
+    )
+    conn.commit()
+    return {"event": "manager.native_followup_resumed", "agent_id": worker["agent_id"]}
+
+
 def reserve_manager_native_spawn(
     config: Mapping[str, Any],
     event: Mapping[str, Any],
@@ -13392,7 +13555,8 @@ def reserve_manager_native_spawn(
         for item in list(plan.get("assignments") or [])
         if isinstance(item, Mapping)
     ]
-    if str(decision.get("selected_route") or "") != "manager_subagents" or not assignments:
+    followup = normalized_event_tool_name(event_tool_name(event)) == "followup_task"
+    if not followup and (str(decision.get("selected_route") or "") != "manager_subagents" or not assignments):
         return {
             "decision": "block",
             "event": "manager.unplanned_spawn_rejected",
@@ -13414,6 +13578,11 @@ def reserve_manager_native_spawn(
                 "reason": "Qwendex manager state remained busy during native spawn admission.",
                 "busy_error": busy_error,
             }
+        if followup:
+            return resume_manager_native_worker(
+                conn, event, decision, agent_policy, route_digest=owner_route_binding_digest,
+                intent_digest=owner_manager_intent_digest, reservation_id=owner_reservation_id,
+            )
         rows = conn.execute(
             """
             SELECT * FROM qwendex_agent_sessions
@@ -15249,7 +15418,7 @@ def pre_tool_gate(config: Mapping[str, Any], event: Mapping[str, Any], agent_pol
     write_attempt = False if allowlisted_inspection else (
         event_is_write_attempt(tool, command) or managed_shell_event
     )
-    if manager_mode_active and codex_root and tool_key == "spawn_agent":
+    if manager_mode_active and codex_root and tool_key in {"spawn_agent", "followup_task"}:
         strict_reservation = native_reservation_is_strict(agent_policy)
         try:
             spawn_resolution = resolve_manager_decision(
@@ -15756,6 +15925,26 @@ def evaluate_agent_hook(
                         if row is not None and str(session.get("status") or "") in AGENT_TERMINAL_STATUSES:
                             advisories.append("duplicate terminal worker stop ignored")
                             lifecycle_mutation_allowed = False
+                        packet = session.get("context_packet") or {}
+                        followups = packet.get("native_followups")
+                        if lifecycle_mutation_allowed and followups:
+                            turn = str(event.get("turn_id") or "")
+                            pending = [key for key, value in followups.items() if not value]
+                            if (
+                                len(pending) != 1 or not turn or turn == packet.get("native_turn_id")
+                                or turn in followups.values()
+                                or event.get("session_id") != packet.get("native_session_id")
+                                or packet.get("launch_ledger_id") != os.environ.get("QWENDEX_MANAGER_LEDGER_ID")
+                                or session.get("policy_hash") != os.environ.get("QWENDEX_MANAGER_POLICY_HASH")
+                            ):
+                                advisories.append("stale or unbound follow-up stop ignored")
+                                lifecycle_mutation_allowed = False
+                            else:
+                                followups[pending[0]] = turn
+                                conn.execute(
+                                    "UPDATE qwendex_agent_sessions SET context_packet_json = ? WHERE agent_id = ?",
+                                    (json_dumps(packet), agent_id),
+                                )
                     if (
                         final_status.get("status") == "completed"
                         and session_is_verifier(session)

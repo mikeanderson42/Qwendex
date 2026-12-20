@@ -132,6 +132,15 @@ cannot replace the owner route identity. Strict reservation mode additionally
 rejects a first activation when no pending reservation exists; only advisory
 compatibility mode may use the unreserved hook-bypass fallback.
 
+Codex V2 reuses the worker thread for a root `followup_task` without sending
+another `SubagentStart`. Qwendex checks the original read-only assignment,
+launch, repository, policy, owner binding and shared capacity at `PreToolUse`.
+A completed worker takes a slot again and returns to pending validation.
+Each follow-up saves its own report. Replaying an earlier stop leaves the
+new turn open. Strict reservation mode rejects an unbound follow-up or a
+full pool. Ordinary Manager mode keeps bookkeeping failures advisory.
+Workers cannot start follow-ups or interrupt another worker.
+
 Manager Mode may choose a `manager_subagents` route when a known prompt calls
 for bounded lanes. Interactive `qdex` starts before the first prompt is known,
 so it records a `direct_single_writer` exception with

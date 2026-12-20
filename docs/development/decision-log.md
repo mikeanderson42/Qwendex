@@ -1,5 +1,25 @@
 # Qwendex Development Decision Log
 
+## 2026-12-19 — Qwendex 0.6.13 and Codex 0.179.0
+
+Pin npm `@openai/codex@0.179.0` and the official `rust-v0.179.0` commit
+`def35dcf1e9d26e96d542cbe87d9db15d088cb6b`. Build Codex and its code-mode
+host together with Rust 1.99.1 and sandboxed Rusty V8 152.2.0. Keep the
+embedded Qdex launch and inherited worker settings. Reuse the account-scoped
+Apps cache decision across startup events and the summary, preserve cancellation
+and authentication errors, and honor the upstream reconnect policy.
+
+Use `gpt-6.1-terra` for new Qdex generations. The previous default opens a
+migration prompt in Codex 0.179.0. Preserve the existing `max` effort and
+explicit model selection. Use `developer_instructions` in both generated
+homes and retire the deprecated V1 feature switch.
+
+Account for Codex V2 follow-ups at the root tool call. A worker can run a
+second turn without a second startup hook. Reuse the original read-only
+identity, check capacity under the spawn lock, and retain separate results
+for distinct worker turns. Keep ordinary planning advisory and enforce
+strict reservation at tool admission for owner integrations.
+
 ## 2026-12-11 — Codex 0.177.1
 
 Pin the official `rust-v0.177.1` commit

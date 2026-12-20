@@ -173,3 +173,78 @@ def test_attached_manager_plans_local_from_each_accepted_turn(tmp_path, capacity
         status = json_result("manager", "status", "--json", env=env)["data"]
         assert status["session_status"]["restart_required"] is False
         hook(env, "Stop", {**event, "last_assistant_message": "Inspection complete. No files changed."})
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_native_followup_rebinds_only_the_original_read_only_worker(tmp_path, strict):
+    mode = "strict" if strict else "advisory"
+    env, root, prompt = launch(tmp_path, capacity_env={"QWENDEX_NATIVE_RESERVATION_MODE": mode})
+    env["QWENDEX_AGENT_ARTIFACT_ROOT"] = str(tmp_path / "artifacts")
+    name = next(a["agent_id"] for a in prompt["agent_plan"]["assignments"] if a["profile"] == "verifier")
+    spawn = {
+        **root, "tool_name": "collaborationspawn_agent", "tool_use_id": "spawn",
+        "tool_input": {"task_name": name},
+    }
+    assert hook(env, "PreToolUse", spawn)["hook_result"]["event"] == "manager.native_spawn_reserved"
+    worker = child(root, "/".join(("", "root", name)), "verifier-runtime")
+    assert hook(env, "SubagentStart", worker)["agent_session"]["status"] == "active"
+    stop = {**worker, "last_assistant_message": "First result"}
+    first = hook(env, "SubagentStop", stop)
+    assert first["agent_session"]["status"] == "completed"
+
+    followup = {
+        **root, "tool_name": "collaborationfollowup_task", "tool_use_id": "follow-1",
+        "tool_input": {"target": name, "message": "Revalidate the result."},
+    }
+    for invalid in ({"target": "other", "message": "Check."}, {"target": name}, {"target": name, "message": " "}):
+        wrong = hook(env, "PreToolUse", {**followup, "tool_input": invalid})
+        assert (wrong["hook_result"].get("decision") == "block") is strict
+    assert hook(env, "PreToolUse", {**followup, **worker})["hook_result"]["decision"] == "block"
+    assert hook(env, "PreToolUse", followup)["hook_result"]["event"] == "manager.native_followup_resumed"
+    assert hook(env, "PreToolUse", followup)["hook_result"]["event"] == "manager.followup_already_observed"
+    assert hook(env, "SubagentStop", stop).get("agent_session") is None
+    second = {**worker, "turn_id": "followup-turn"}
+    for command, blocked in [("python3 -B -m pytest -q tests/smoke", False), ("touch changed.txt", True)]:
+        result = hook(env, "PreToolUse", {**second, "tool_name": "Bash", "tool_input": {"command": command}})
+        assert (result["hook_result"].get("decision") == "block") is blocked
+    for tool in ("collaborationinterrupt_agent", "collaborationfollowup_task", "collaborationspawn_agent"):
+        assert hook(env, "PreToolUse", {**second, "tool_name": tool})["hook_result"]["decision"] == "block"
+    wrong_session = {**second, "session_id": "unrelated-session", "last_assistant_message": "wrong"}
+    assert hook(env, "SubagentStop", wrong_session).get("agent_session") is None
+    final = hook(env, "SubagentStop", {**second, "last_assistant_message": "Second result"})
+    assert final["agent_session"]["status"] == "completed"
+    assert final["agent_session"]["context_packet"]["native_followups"] == {"follow-1": "followup-turn"}
+    outcome = load_qwendex().agent_outcomes_for_sessions([final["agent_session"]])[0]
+    assert outcome["raw_output_artifact"].endswith("/followup-1/raw-output.md")
+    assert outcome["compact_report_artifact"].endswith("/followup-1/compact-report.json")
+    assert sorted(p.read_text() for p in (tmp_path / "artifacts").rglob("raw-output.md")) == [
+        "First result", "Second result",
+    ]
+    assert hook(env, "PreToolUse", followup)["hook_result"]["event"] == "manager.followup_already_observed"
+    assert hook(env, "SubagentStop", second).get("agent_session") is None
+
+
+def test_native_followup_checks_strict_capacity_across_repositories(tmp_path):
+    env, root, prompt = launch(tmp_path, capacity_env={
+        "QWENDEX_NATIVE_RESERVATION_MODE": "strict", "QWENDEX_GLOBAL_WORKER_CAP": "1",
+    })
+    env["QWENDEX_AGENT_ARTIFACT_ROOT"] = str(tmp_path / "artifacts")
+    name = prompt["agent_plan"]["assignments"][0]["agent_id"]
+    spawn = {**root, "tool_name": "spawn_agent", "tool_use_id": "spawn", "tool_input": {"task_name": name}}
+    assert hook(env, "PreToolUse", spawn)["hook_result"]["event"] == "manager.native_spawn_reserved"
+    worker = child(root, name, "worker")
+    hook(env, "SubagentStart", worker)
+    hook(env, "SubagentStop", {**worker, "last_assistant_message": "First result"})
+    json_result(
+        "manager", "assign", "--agent-id", "other", "--lane", "inspection",
+        "--repo-root", str(tmp_path), "--task-id", "other-task", "--json", env=env,
+    )
+    with sqlite3.connect(env["QWENDEX_STATE_DB"]) as conn:
+        conn.execute("UPDATE qwendex_agent_sessions SET origin='qwendex', status='active' WHERE agent_id='other'")
+    followup = {
+        **root, "tool_name": "collaboration.followup_task", "tool_use_id": "follow",
+        "tool_input": {"target": "worker", "message": "Check again."},
+    }
+    result = hook(env, "PreToolUse", followup)["hook_result"]
+    assert result["decision"] == "block"
+    assert result["reason_code"] == "manager.capacity_reached"

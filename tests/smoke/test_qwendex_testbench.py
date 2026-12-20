@@ -157,7 +157,7 @@ import sys
 from pathlib import Path
 
 if sys.argv[1:] == ["--version"]:
-    print("codex-cli 0.177.1")
+    print("codex-cli 0.179.0")
     raise SystemExit(0)
 Path(os.environ["QWENDEX_TEST_CODEX_CAPTURE"]).write_text(
     json.dumps({
@@ -200,6 +200,10 @@ Path(os.environ["QWENDEX_TEST_CODEX_CAPTURE"]).write_text(
         assert str(qwendex_root) not in exported[name]
 
     config = tomllib.loads((bench / "codex_home" / "config.toml").read_text(encoding="utf-8"))
+    assert "Qwendex Test Bench active" in config["developer_instructions"]
+    assert "persistent_instructions" not in config
+    assert "multi_agent" not in config.get("features", {})
+    assert config["agents"]["enabled"] is True
     assert config["projects"] == {
         str(project): {"trust_level": "trusted"},
         str(bench): {"trust_level": "trusted"},

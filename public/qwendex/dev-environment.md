@@ -106,8 +106,13 @@ captured upstream Codex binary with an explicit fallback diagnostic. Only
 `qdex` invokes this runtime and sets `QWENDEX_CODEX_HOME` as its child's
 `CODEX_HOME`. A selected dev binary must
 have an executable `codex-code-mode-host` companion in the same directory; the
-wrapper blocks before launch when that Codex 0.177.1 runtime contract is
+wrapper blocks before launch when that Codex 0.179.0 runtime contract is
 incomplete.
+
+New Qdex generations default to `gpt-6.1-terra` with `max` reasoning effort.
+Use `qdex -m <model>` to select a different model for a launch. The generated
+home uses Codex's `developer_instructions` setting and enables the V2 agent
+runtime directly. The test bench uses `agents.enabled` for native delegation.
 
 The isolated Qwendex Codex home links the operator's authentication file for
 login continuity. Its version cache and installation identity are local copies,
@@ -232,7 +237,7 @@ installs both of these sibling files:
 ~/qwendex-dev/.qwendex-dev/codex-build/bin/codex-code-mode-host
 ```
 
-For Codex 0.177.1, Qwendex retrieves the sandboxed Rusty V8 152.2.0 archive and generated
+For Codex 0.179.0, Qwendex retrieves the sandboxed Rusty V8 152.2.0 archive and generated
 binding from the matching official Codex release into that ignored, isolated
 build directory. The matching sandbox archive and binding must come from the
 pinned Codex artifact release. Historical manifests retain their own pins. Qwendex permits

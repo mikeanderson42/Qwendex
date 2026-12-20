@@ -32,6 +32,7 @@ PROFILE_FILENAMES = {
     "production": "manager_accept_production_summary.json",
 }
 OFFLINE_TESTS = (
+    "tests/smoke/test_qwendex_advisory_workers.py",
     "tests/smoke/test_qdex_manager_attachment.py",
     "tests/smoke/test_qdex_delegation_policy.py",
     "tests/smoke/test_qwendex_runtime_generations.py",
