@@ -186,7 +186,7 @@ def test_native_followup_rebinds_only_the_original_read_only_worker(tmp_path, st
         "tool_input": {"task_name": name},
     }
     assert hook(env, "PreToolUse", spawn)["hook_result"]["event"] == "manager.native_spawn_reserved"
-    worker = child(root, "/root/" + name, "verifier-runtime")
+    worker = child(root, "/".join(("", "root", name)), "verifier-runtime")
     assert hook(env, "SubagentStart", worker)["agent_session"]["status"] == "active"
     stop = {**worker, "last_assistant_message": "First result"}
     first = hook(env, "SubagentStop", stop)

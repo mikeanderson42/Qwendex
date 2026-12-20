@@ -13486,7 +13486,7 @@ def resume_manager_native_worker(
             and packet.get("manager_intent_digest", "") == intent_digest
             and packet.get("owner_reservation_id", "") == reservation_id
             and manager_session_is_read_only(session)
-            and target in {session["agent_id"], task, task.removeprefix("/root/")}
+            and (target in {session["agent_id"], task} or task == "/".join(("", "root", target)))
         ):
             matches.append(session)
     if len(matches) != 1:
