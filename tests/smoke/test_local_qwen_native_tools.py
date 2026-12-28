@@ -102,6 +102,65 @@ def test_mcp_single_opt_in_roundtrip_and_stream(monkeypatch):
     assert_blocked(answer(replay, proposed))
 
 
+def test_only_a_declared_trusted_mcp_reader_can_page_past_the_action_limit(monkeypatch):
+    ordinary = server.NativeMcpTool.parse("mcp__tables.preview")
+    reader = server.NativeMcpTool.parse("read-only:mcp__tables.preview")
+    assert reader.alias == ordinary.alias and reader.read_only and not ordinary.read_only
+    with pytest.raises(ValueError):
+        server.NativeMcpTool.parse("read-only:read-only:mcp__tables.preview")
+
+    def page(n):
+        return call({"file": f"page-{n}.csv"}, reader.alias, f"p{n}")
+
+    monkeypatch.setattr(server.ProxyHandler, "native_mcp_tool", reader)
+    history = []
+    for i in range(12):
+        body = request(TABLES, input=history)
+        assert server.runtime_guard_response(body) is None
+        item, = answer(body, page(i))["output"]
+        assert item["type"] == "function_call" and item["namespace"] == "mcp__tables"
+        history.extend([item, {"type": "function_call_output", "call_id": item["call_id"], "output": "row"}])
+    body = request(TABLES, input=history)
+    assert server.responses_payload_to_tabby_chat(body)["messages"][-1]["role"] == "tool"
+    eight = request(TABLES, input=history[:16])
+    seven = request(TABLES, input=history[:14])
+    flat = {**PREVIEW, "name": reader.alias, "annotations": {"readOnlyHint": True}}
+    for tools in ([flat], [TABLES, flat], [TABLES, TABLES], [{**TABLES, "defer_loading": True}], []):
+        assert not server.runtime_guard_config({"tools": tools}).read_only_mcp_alias
+    assert not server.runtime_guard_config().read_only_mcp_alias
+    for key in ("READ_LOOP_THRESHOLD", "READ_LOOP_WINDOW", "ACTION_STAGNATION_THRESHOLD"):
+        with monkeypatch.context() as scoped:
+            scoped.setenv("CODEX_TEXTGEN_" + key, "8")
+            assert_blocked(answer(seven, page(7)))
+    with monkeypatch.context() as scoped:
+        scoped.setattr(server, "RUNTIME_GUARD_CONFIG", server.GuardConfig(profile="max_safety"))
+        assert_blocked(answer(seven, page(7)))
+    monkeypatch.setattr(server.ProxyHandler, "native_mcp_tool", ordinary)
+    assert_blocked(answer(seven, page(7)))
+    assert server.runtime_guard_response(eight)
+
+
+def test_trusted_mcp_reader_still_counts_revisits_and_spends_tool_budget(monkeypatch):
+    reader = server.NativeMcpTool.parse("read-only:mcp__tables.preview")
+    monkeypatch.setattr(server.ProxyHandler, "native_mcp_tool", reader)
+
+    def check(pages):
+        start = {"type": "function_call", "call_id": "b", "name": "exec_command", "arguments": {"cmd": "git switch topic"}}
+        history = [start] + [
+            {"type": "function_call", "call_id": f"p{i}", "namespace": reader.namespace, "name": reader.name,
+             "arguments": json.dumps({"file": f"{page}.csv"})} for i, page in enumerate(pages)
+        ]
+        body = request(EXEC, TABLES, input=history)
+        guard = server.RuntimeGuard(server.runtime_guard_config(body))
+        return guard.evaluate_history(server.responses_raw_items(body))
+
+    assert check([0, 1, 2, 3] * 3).loop_type.value == "read_file_loop"
+    assert check([0] * 5).action != server.GuardAction.ALLOW
+    assert check([0, 1] * 3).action != server.GuardAction.ALLOW
+    monkeypatch.setattr(server, "TURN_TOOL_CALL_CAP", 8)
+    assert check(range(8)).action != server.GuardAction.ALLOW
+
+
 def test_mcp_selection_respects_client_scope_and_preserves_flat_tools(monkeypatch):
     selector = server.NativeMcpTool.parse("mcp__tables.preview")
     monkeypatch.setattr(server.ProxyHandler, "native_mcp_tool", selector)
@@ -1536,7 +1595,7 @@ def test_native_recovery_messages_survive_tool_results(monkeypatch):
 
     assert "unconfirmed" in last(lost, tool, result)["content"]
     assert "interface attempt failed" in last(tool, diagnostic)["content"]
-    monkeypatch.setattr(server, "qwen_style_loop_guard_message", lambda _: "stop now")
+    monkeypatch.setattr(server, "qwen_style_loop_guard_message", lambda *_: "stop now")
     assert "[RUNTIME GUARD]\nstop now" in last(tool, result)["content"]
 
 

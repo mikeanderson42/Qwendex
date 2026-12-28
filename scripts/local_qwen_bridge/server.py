@@ -540,7 +540,10 @@ def compact_interface_marker_context(text: str) -> str:
     )
 
 
-def runtime_guard_config() -> GuardConfig:
+def runtime_guard_config(payload: dict[str, Any] | None = None) -> GuardConfig:
+    mcp = ProxyHandler.native_mcp_tool if ProxyHandler.native_tools else None
+    if "CODEX_TEXTGEN_ACTION_STAGNATION_THRESHOLD" in os.environ:
+        mcp = None
     return GuardConfig(
         profile=RUNTIME_GUARD_CONFIG.profile,
         enabled=RUNTIME_GUARD_CONFIG.enabled,
@@ -556,6 +559,7 @@ def runtime_guard_config() -> GuardConfig:
             and "CODEX_TEXTGEN_READ_LOOP_WINDOW" not in os.environ
         ),
         action_stagnation_threshold=ACTION_STAGNATION_THRESHOLD,
+        read_only_mcp_alias=mcp.read_alias((payload or {}).get("tools")) if mcp else "",
         shell_command_stagnation_threshold=SHELL_COMMAND_STAGNATION_THRESHOLD,
         repeated_interface_marker_threshold=RUNTIME_GUARD_CONFIG.repeated_interface_marker_threshold,
         stop_after_duplicate_read_recovery=RUNTIME_GUARD_CONFIG.stop_after_duplicate_read_recovery,
@@ -756,8 +760,8 @@ def strip_prior_marker_preamble_from_user_text(text: str) -> str:
     return text[marker_index + len(marker) :].strip()
 
 
-def qwen_style_loop_guard_message(raw_items: list[Any]) -> str:
-    decision = RuntimeGuard(runtime_guard_config()).evaluate_history(raw_items)
+def qwen_style_loop_guard_message(raw_items: list[Any], payload: dict[str, Any] | None = None) -> str:
+    decision = RuntimeGuard(runtime_guard_config(payload)).evaluate_history(raw_items)
     if decision.action == GuardAction.ALLOW:
         return ""
     loop_type = decision.loop_type.value if decision.loop_type else "runtime_guard"
@@ -908,7 +912,7 @@ def responses_input_to_messages(
         messages.append({"role": "system", "content": merged_system})
     if not pending:
         pending.append({"role": "user", "content": "Reply with OK."})
-    loop_hint = qwen_style_loop_guard_message(raw_items)
+    loop_hint = qwen_style_loop_guard_message(raw_items, payload)
     # Continue native tool turns from their actual result. A synthetic user
     # turn would repeat a truncated task and obscure which action just ran.
     if native_tools_sent and not (unconfirmed_patch or marker or loop_hint):
@@ -2485,7 +2489,7 @@ def chat_completion_to_response(
     rejected: list[str] = []
     effective_history = list(raw_items)
     call_ids = CallIds(raw_items)
-    runtime_guard = RuntimeGuard(runtime_guard_config())
+    runtime_guard = RuntimeGuard(runtime_guard_config(request))
 
     for index, tool_call in enumerate(
         tool_calls if isinstance(tool_calls, list) else []
@@ -2879,7 +2883,7 @@ SyntheticResponseHandler = Callable[[dict[str, Any]], dict[str, Any] | None]
 
 
 def runtime_guard_response(payload: dict[str, Any]) -> dict[str, Any] | None:
-    decision = RuntimeGuard(runtime_guard_config()).evaluate_history(
+    decision = RuntimeGuard(runtime_guard_config(payload)).evaluate_history(
         responses_raw_items(payload)
     )
     if decision.action == GuardAction.ALLOW:
@@ -3337,8 +3341,8 @@ def parse_args() -> argparse.Namespace:
         ),
     )
     parser.add_argument(
-        "--native-mcp-tool", type=NativeMcpTool.parse, metavar="mcp__SERVER.FUNCTION",
-        help="Forward only this explicitly selected MCP function when the client declares it directly.",
+        "--native-mcp-tool", type=NativeMcpTool.parse, metavar="[read-only:]mcp__SERVER.FUNCTION",
+        help="Forward one declared MCP function. Use read-only: for a trusted reader with the balanced guard.",
     )
     parser.add_argument(
         "--log-path",

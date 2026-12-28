@@ -212,6 +212,14 @@ def test_generated_hook_uses_same_agent_parser_and_defaults(monkeypatch):
         assert argv == ["agent", "hook", event, "--codex-hook-output"]
         assert cli.parse_cli_args(argv) == full.parse_args(argv)
         assert calls.pop() is True
+    # argparse versions disagree about a positional after an option.
+    # Unmanaged invocations must preserve the full parser's result or exit.
+    def outcome(parse, argv):
+        try:
+            return parse(argv)
+        except SystemExit as exc:
+            return exc.code
+
     for argv in (
         ["agent", "hook", "Other", "--codex-hook-output"],
         ["agent", "hook", "Stop", "--json"],
@@ -221,7 +229,7 @@ def test_generated_hook_uses_same_agent_parser_and_defaults(monkeypatch):
         ["agent", "hook-config", "--print", "--json"],
         ["version"],
     ):
-        assert cli.parse_cli_args(argv) == full.parse_args(argv)
+        assert outcome(cli.parse_cli_args, argv) == outcome(full.parse_args, argv)
         assert calls.pop() is False
     with pytest.raises(SystemExit) as error:
         cli.parse_cli_args(["agent", "hook", "--help", "--codex-hook-output"])

@@ -2,6 +2,9 @@
 
 ## 0.6.16
 
+- The local bridge can now distinguish reading new pages from revisiting
+  earlier pages. [Mark a trusted MCP reader](local-models.md#use-one-mcp-function)
+  to enable it with the balanced guard.
 - Generated tool hooks skip setup for unrelated CLI commands. Local model
   checks load the HTTP client only when a network probe is needed.
 - [Manager Mode](manager-mode.md#when-to-delegate) now gives the lead

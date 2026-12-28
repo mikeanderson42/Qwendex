@@ -48,6 +48,7 @@ class NativeMcpTool:
 
     namespace: str
     name: str
+    read_only: bool = False
 
     @property
     def alias(self) -> str:
@@ -55,6 +56,8 @@ class NativeMcpTool:
 
     @classmethod
     def parse(cls, selector: str) -> NativeMcpTool:
+        read_only = selector.startswith("read-only:")
+        selector = selector.removeprefix("read-only:")
         namespace, _, name = selector.partition(".")
         parts = (namespace.removeprefix("mcp__"), name)
         if not (
@@ -63,7 +66,7 @@ class NativeMcpTool:
                     for p in parts)
         ):
             raise ValueError("Expected mcp__server.function with one short, unambiguous name")
-        return cls(namespace, name)
+        return cls(namespace, name, read_only)
 
     def member(self, tools: list[Any]) -> dict[str, Any] | None:
         """Never promote deferred tools or guess between colliding declarations."""
@@ -88,6 +91,12 @@ class NativeMcpTool:
         ):
             return None
         return member
+
+    def read_alias(self, tools: Any) -> str:
+        """Bind the operator's read classification to the active declaration."""
+        if self.read_only and isinstance(tools, list) and self.member(tools) is not None:
+            return self.alias
+        return ""
 
     def history(self, items: list[Any], tools: Any) -> list[Any]:
         """Use the same name for Chat replay and for the runtime guard's call keys."""

@@ -1,5 +1,15 @@
 # Qwendex Development Decision Log
 
+## Count distinct pages for a selected MCP reader
+
+The action guard groups repeated function names. A reader can reach that
+limit by opening different pages in a single table. Allow an operator to
+classify one existing selector as read-only. Check its declaration on
+every request before using the balanced read rules for proposals and
+replayed calls. Preserve the stricter profile, explicit thresholds, call
+caps and collision handling. Never infer this property from page names,
+the model's arguments or a client annotation.
+
 ## Limit setup for generated agent hooks
 
 Tool events start a fresh CLI process. Build only the agent parser for
