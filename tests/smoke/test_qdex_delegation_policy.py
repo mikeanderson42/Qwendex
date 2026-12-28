@@ -298,8 +298,14 @@ def test_qdex_dry_run_wires_agent_policy_into_supported_v2_config(
     assert "Do not ask workers to delegate recursively" in root_hint
     assert "do not spawn or manage subagents" in subagent_hint
     assert "structured FINAL_REPORT is optional" in subagent_hint
+    assert ("Run needed interpreter checks yourself when permitted" in root_hint) == (agent_use == "Manager")
+    assert ("simple inspection commands such as cat, head or rg" in subagent_hint) == (agent_use == "Manager")
     if agent_use == "Manager":
         assert "never override the user's instruction" in mode_hint
+        assert "avoid redundant waits" in root_hint
+        assert "Independently recompute important values" in root_hint
+        assert "Verify saved results and totals" in root_hint
+        assert "Report a missing check promptly" in subagent_hint
     if agent_use == "Auto":
         assert "saves root context or user tokens" in mode_hint
     assert not any("gpt-" in hint.lower() for hint in (mode_hint, root_hint, subagent_hint))
