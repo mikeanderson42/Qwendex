@@ -36,12 +36,46 @@ try:
     from local_qwen_response_shaping import (
         response_payload_with_message as shape_response_payload_with_message,
     )
-    from local_qwen_runtime_guard import GuardAction, GuardConfig, RuntimeGuard
+    from local_qwen_runtime_guard import (
+        BOUNDED_COMMAND_FEEDBACK,
+        BOUNDED_PATCH_FEEDBACK,
+        BOUNDED_TEXT_FEEDBACK,
+        DUPLICATE_READ_FEEDBACK,
+        RECOVERY_FEEDBACK,
+        GuardAction,
+        GuardConfig,
+        RuntimeGuard,
+        bounded_feedback,
+        check_notice_id,
+        confirmed_patch_repeat,
+        is_bridge_notice,
+        printed_python_check,
+        quoted_python_input,
+        tool_diagnostics,
+    )
+    from local_qwen_tool_envelope import (
+        CallIds,
+        declared_tools,
+        history_call_id,
+        is_literal_text_write,
+        native_chat_turns,
+        native_goal_members,
+        select_tools,
+        tool_name,
+    )
     from local_qwen_tool_envelope import (
         suppress_visible_tool_markup as tool_policy_suppress_visible_tool_markup,
     )
     from local_qwen_tool_envelope import (
         suppressed_exec_marker as tool_policy_suppressed_exec_marker,
+    )
+
+    from local_qwen_bridge.patch_tool import (
+        is_patch_tool,
+        no_change_hunk,
+        patch_function,
+        patch_history,
+        patch_input,
     )
 except ModuleNotFoundError:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -57,12 +91,46 @@ except ModuleNotFoundError:
     from local_qwen_response_shaping import (
         response_payload_with_message as shape_response_payload_with_message,
     )
-    from local_qwen_runtime_guard import GuardAction, GuardConfig, RuntimeGuard
+    from local_qwen_runtime_guard import (
+        BOUNDED_COMMAND_FEEDBACK,
+        BOUNDED_PATCH_FEEDBACK,
+        BOUNDED_TEXT_FEEDBACK,
+        DUPLICATE_READ_FEEDBACK,
+        RECOVERY_FEEDBACK,
+        GuardAction,
+        GuardConfig,
+        RuntimeGuard,
+        bounded_feedback,
+        check_notice_id,
+        confirmed_patch_repeat,
+        is_bridge_notice,
+        printed_python_check,
+        quoted_python_input,
+        tool_diagnostics,
+    )
+    from local_qwen_tool_envelope import (
+        CallIds,
+        declared_tools,
+        history_call_id,
+        is_literal_text_write,
+        native_chat_turns,
+        native_goal_members,
+        select_tools,
+        tool_name,
+    )
     from local_qwen_tool_envelope import (
         suppress_visible_tool_markup as tool_policy_suppress_visible_tool_markup,
     )
     from local_qwen_tool_envelope import (
         suppressed_exec_marker as tool_policy_suppressed_exec_marker,
+    )
+
+    from local_qwen_bridge.patch_tool import (
+        is_patch_tool,
+        no_change_hunk,
+        patch_function,
+        patch_history,
+        patch_input,
     )
 
 
@@ -113,8 +181,15 @@ DEFAULT_REASONING_BUDGET_LOW = int(
 DEFAULT_REASONING_BUDGET_MEDIUM = int(
     os.environ.get("CODEX_TEXTGEN_REASONING_BUDGET_MEDIUM", "2048")
 )
+DEFAULT_REASONING_BUDGET_HIGH = optional_env_int("CODEX_TEXTGEN_REASONING_BUDGET_HIGH")
 DEFAULT_REASONING_BUDGET_XHIGH = int(
     os.environ.get("CODEX_TEXTGEN_REASONING_BUDGET_XHIGH", "4096")
+)
+DEFAULT_REASONING_BUDGET_EINSTEIN = int(
+    os.environ.get("CODEX_TEXTGEN_REASONING_BUDGET_EINSTEIN", "6144")
+)
+DEFAULT_REASONING_BUDGET_SPOON = int(
+    os.environ.get("CODEX_TEXTGEN_REASONING_BUDGET_SPOON", "6144")
 )
 DEFAULT_REASONING_OUTPUT_RESERVE_TOKENS = int(
     os.environ.get("CODEX_TEXTGEN_REASONING_OUTPUT_RESERVE_TOKENS", "1024")
@@ -156,6 +231,11 @@ LOCAL_MODEL_INTERFACE_MARKERS = (
     "LOCAL_MODEL_TOOL_CALL_TRUNCATED",
     "LOCAL_MODEL_TOOL_MARKUP_SUPPRESSED",
     "LOCAL_MODEL_LOOP_DETECTED",
+)
+ALL_INTERFACE_MARKERS = (
+    *LOCAL_MODEL_INTERFACE_MARKERS,
+    "FINAL_LOCAL_MODEL_STOP",
+    "LOCAL_MODEL_PREMATURE_FINAL_MARKER",
 )
 LOCAL_QWEN_LOOP_BREAKER = (
     "Local Qwen loop failsafe: if you repeat a command or promise to inspect without acting, stop. "
@@ -297,13 +377,6 @@ def listener_is_bound(host: str, port: int) -> bool:
         return sock.connect_ex((host, port)) == 0
 
 
-def tool_name(tool: dict[str, Any]) -> str:
-    function = tool.get("function")
-    if isinstance(function, dict):
-        return str(function.get("name", ""))
-    return str(tool.get("name", ""))
-
-
 def extract_text(content: Any) -> str:
     if isinstance(content, str):
         return content
@@ -356,6 +429,8 @@ def load_system_prompt_text(path: str | None) -> str:
 
 
 def function_tool_schema(tool: dict[str, Any]) -> dict[str, Any] | None:
+    if ProxyHandler.native_tools and is_patch_tool(tool):
+        return patch_function()
     if not isinstance(tool, dict) or str(tool.get("type", "")) != "function":
         return None
     function = tool.get("function")
@@ -379,32 +454,7 @@ def compact_description(text: Any, limit: int = 180) -> str:
 
 
 def sanitize_tools(payload: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
-    sanitized = dict(payload)
-    removed_tools: list[dict[str, str]] = []
-    tools = payload.get("tools")
-    kept: list[dict[str, Any]] = []
-    if isinstance(tools, list):
-        for tool in tools:
-            if not isinstance(tool, dict):
-                removed_tools.append({"type": type(tool).__name__, "name": ""})
-                continue
-            if str(tool.get("type", "")) == "function" and function_tool_schema(tool):
-                kept.append(tool)
-            else:
-                removed_tools.append(
-                    {"type": str(tool.get("type", "")), "name": tool_name(tool)}
-                )
-    if kept:
-        sanitized["tools"] = kept
-    else:
-        sanitized.pop("tools", None)
-        sanitized.pop("tool_choice", None)
-        sanitized.pop("parallel_tool_calls", None)
-    return sanitized, {
-        "removed_tool_count": len(removed_tools),
-        "removed_tools": removed_tools,
-        "remaining_tool_count": len(kept),
-    }
+    return select_tools(payload, native=ProxyHandler.native_tools, schema=function_tool_schema)
 
 
 def build_compact_tool_prompt(tools: Any) -> str:
@@ -469,11 +519,7 @@ def build_compact_tool_prompt(tools: Any) -> str:
 
 
 def contains_local_interface_marker(text: str) -> str:
-    for marker in (
-        *LOCAL_MODEL_INTERFACE_MARKERS,
-        "FINAL_LOCAL_MODEL_STOP",
-        "LOCAL_MODEL_PREMATURE_FINAL_MARKER",
-    ):
+    for marker in ALL_INTERFACE_MARKERS:
         if marker in text:
             return marker
     return ""
@@ -500,6 +546,11 @@ def runtime_guard_config() -> GuardConfig:
         alternating_tool_call_pattern_cycles=ALTERNATING_TOOL_CALL_PATTERN_CYCLES,
         read_loop_threshold=READ_LOOP_THRESHOLD,
         read_loop_window=READ_LOOP_WINDOW,
+        track_repeated_reads=(
+            ProxyHandler.native_tools
+            and "CODEX_TEXTGEN_READ_LOOP_THRESHOLD" not in os.environ
+            and "CODEX_TEXTGEN_READ_LOOP_WINDOW" not in os.environ
+        ),
         action_stagnation_threshold=ACTION_STAGNATION_THRESHOLD,
         shell_command_stagnation_threshold=SHELL_COMMAND_STAGNATION_THRESHOLD,
         repeated_interface_marker_threshold=RUNTIME_GUARD_CONFIG.repeated_interface_marker_threshold,
@@ -582,7 +633,7 @@ def interface_marker_counts_after_latest_user_request(
         item_type = str(item.get("type", ""))
         if not item_type and ("role" in item or "content" in item):
             item_type = "message"
-        content = ""
+        role = "tool"
         if item_type == "message":
             role = normalize_role(str(item.get("role", "user")))
             content = extract_text(item.get("content"))
@@ -594,9 +645,13 @@ def interface_marker_counts_after_latest_user_request(
                 continue
             if role not in {"assistant", "tool"}:
                 continue
-        elif item_type == "function_call_output":
+        elif item_type in {"function_call_output", "custom_tool_call_output"}:
             content = extract_output_text(item)
         else:
+            continue
+        if role == "tool":
+            for diagnostic in tool_diagnostics(content):
+                counts[diagnostic] += 1
             continue
         for marker in LOCAL_MODEL_INTERFACE_MARKERS:
             if marker in content:
@@ -615,14 +670,7 @@ def response_payload_with_function_call(
 
 
 def first_local_interface_marker(text: str) -> str:
-    for marker in (
-        *LOCAL_MODEL_INTERFACE_MARKERS,
-        "FINAL_LOCAL_MODEL_STOP",
-        "LOCAL_MODEL_PREMATURE_FINAL_MARKER",
-    ):
-        if marker in text:
-            return marker
-    return ""
+    return contains_local_interface_marker(text)
 
 
 def local_marker_counts_in_text(text: str) -> dict[str, int]:
@@ -643,7 +691,7 @@ def response_payload_summary(response_payload: dict[str, Any]) -> dict[str, Any]
             continue
         item_type = str(item.get("type") or "")
         type_counts[item_type] = type_counts.get(item_type, 0) + 1
-        if item_type == "function_call":
+        if item_type in {"function_call", "custom_tool_call"}:
             name = str(item.get("name") or "")
             if name:
                 tool_names.append(normalize_tool_call_name(name))
@@ -716,7 +764,7 @@ def qwen_style_loop_guard_message(raw_items: list[Any]) -> str:
 
 
 def responses_input_to_messages(
-    payload: dict[str, Any], tool_prompt: str = ""
+    payload: dict[str, Any], tool_prompt: str = "", *, native_tools_sent: bool = False
 ) -> list[dict[str, Any]]:
     system_chunks: list[str] = []
     persistent_prompt = load_system_prompt_text(
@@ -729,8 +777,22 @@ def responses_input_to_messages(
     instructions = payload.get("instructions")
     if isinstance(instructions, str) and instructions.strip():
         system_chunks.append(instructions.strip())
-    system_chunks.append(LOCAL_QWEN_LOOP_BREAKER)
+    if native_tools_sent:
+        system_chunks.append(
+            "A response without tool calls ends the turn. When continuing work, include the next tool call "
+            "in the same response. Reuse earlier results until inputs change. For requested code changes, "
+            "make coherent edits, verify them and complete any explicitly requested delivery steps before answering."
+        )
+    else:
+        system_chunks.append(LOCAL_QWEN_LOOP_BREAKER)
 
+    raw_items = responses_raw_items(payload)
+    patches, unconfirmed_patch, orphan_failure = (
+        patch_history(raw_items, extract_output_text) if ProxyHandler.native_tools else ({}, False, False)
+    )
+    # A final turn can disable tools while replaying earlier native calls.
+    # Its tool declarations do not change how the history was produced.
+    native_history = ProxyHandler.native_tools
     pending: list[dict[str, Any]] = []
     pending_tool_calls: list[dict[str, Any]] = []
     last_user_request = ""
@@ -741,30 +803,24 @@ def responses_input_to_messages(
         nonlocal pending_tool_calls, seen_non_system
         if not pending_tool_calls:
             return
-        pending.append(
-            {
-                "role": "assistant",
-                "content": "",
-                "tool_calls": pending_tool_calls,
-            }
-        )
+        pending.append({"role": "assistant", "content": "", "tool_calls": pending_tool_calls})
         pending_tool_calls = []
         seen_non_system = True
 
-    raw_items = responses_raw_items(payload)
-    for item in raw_items:
+    for index, original in enumerate(raw_items):
+        item = patches.get(index, original)
         if not isinstance(item, dict):
             continue
         item_type = str(item.get("type", ""))
         if not item_type and ("role" in item or "content" in item):
             item_type = "message"
         if item_type == "function_call":
-            call_id = str(
-                item.get("call_id")
-                or item.get("id")
-                or f"call_{len(pending_tool_calls) + 1}"
-            )
+            call_id = history_call_id(item, native=native_history, ordinal=len(pending_tool_calls) + 1)
             arguments = item.get("arguments")
+            if native_history and is_bridge_notice(str(item.get("name")), arguments):
+                # Preserve the receipt and ID, without teaching the model
+                # to repeat the bridge's own feedback command.
+                arguments = "{}"
             if not isinstance(arguments, str):
                 arguments = json.dumps(
                     arguments if arguments is not None else {}, ensure_ascii=True
@@ -781,13 +837,18 @@ def responses_input_to_messages(
             )
             continue
 
-        flush_tool_calls()
+        if item_type not in {"function_call_output", "message"}:
+            # Reasoning items can separate parallel calls in a Responses turn.
+            continue
+        if not (native_history and item_type == "message" and item.get("role") == "assistant"):
+            flush_tool_calls()
         if item_type == "function_call_output":
-            call_id = str(item.get("call_id") or "")
+            call_id = history_call_id(item, native=native_history)
             content = extract_output_text(item)
-            marker = marker or contains_local_interface_marker(content)
-            content = compact_interface_marker_context(content)
-            if call_id:
+            if tool_diagnostics(content, ALL_INTERFACE_MARKERS):
+                marker = marker or contains_local_interface_marker(content)
+                content = compact_interface_marker_context(content)
+            if call_id or native_history:
                 pending.append(
                     {"role": "tool", "tool_call_id": call_id, "content": content}
                 )
@@ -795,21 +856,27 @@ def responses_input_to_messages(
                 pending.append({"role": "user", "content": f"[tool output]\n{content}"})
             seen_non_system = True
             continue
-        if item_type != "message":
-            continue
-
         role = normalize_role(str(item.get("role", "user")))
         if role not in {"system", "user", "assistant", "tool"}:
             role = "user"
         content = extract_text(item.get("content"))
-        marker = marker or contains_local_interface_marker(content)
+        inspect_marker = role != "tool" or tool_diagnostics(content, ALL_INTERFACE_MARKERS)
+        if inspect_marker:
+            marker = marker or contains_local_interface_marker(content)
         if role == "user":
             content = strip_prior_marker_preamble_from_user_text(content)
             if content:
                 last_user_request = current_user_request_excerpt(content)
-        content = compact_interface_marker_context(content)
+        if inspect_marker:
+            content = compact_interface_marker_context(content)
 
-        if role == "system" and not seen_non_system:
+        # Keep initial client instructions with the system prefix. In
+        # native mode the client can send them after environment and user
+        # items. They are not a new task or an extra user turn.
+        if role == "system" and (
+            not seen_non_system
+            or (native_tools_sent and all(m["role"] == "user" for m in pending))
+        ):
             if content:
                 system_chunks.append(content)
             continue
@@ -824,13 +891,27 @@ def responses_input_to_messages(
         seen_non_system = True
 
     flush_tool_calls()
+    if native_history:
+        pending, incomplete = native_chat_turns(pending)
+        if incomplete:
+            system_chunks.append("Some tool results are unconfirmed. Verify the current state before relying on them.")
+    if orphan_failure:
+        system_chunks.append("A patch failure has no matching call. Inspect the current file before retrying.")
     messages: list[dict[str, Any]] = []
     merged_system = "\n\n".join(chunk for chunk in system_chunks if chunk.strip())
     if merged_system:
         messages.append({"role": "system", "content": merged_system})
     if not pending:
         pending.append({"role": "user", "content": "Reply with OK."})
+    loop_hint = qwen_style_loop_guard_message(raw_items)
+    # Continue native tool turns from their actual result. A synthetic user
+    # turn would repeat a truncated task and obscure which action just ran.
+    if native_tools_sent and not (unconfirmed_patch or marker or loop_hint):
+        return messages + pending
+
     reminder = LOCAL_QWEN_END_FRAME_ANCHOR
+    if unconfirmed_patch:
+        reminder += "\n\nA previous edit is unconfirmed. Inspect the file before assuming the edit succeeded."
     if last_user_request:
         reminder += f"\n\n[CURRENT USER REQUEST]\n{last_user_request}"
     if marker:
@@ -838,7 +919,6 @@ def responses_input_to_messages(
             "\n\nA prior local interface attempt failed. Do not repeat its command shape; "
             "continue from the latest successful evidence."
         )
-    loop_hint = qwen_style_loop_guard_message(raw_items)
     if loop_hint:
         reminder += f"\n\n[RUNTIME GUARD]\n{loop_hint}"
     pending.append({"role": "user", "content": reminder})
@@ -846,10 +926,18 @@ def responses_input_to_messages(
     return messages
 
 
+QWEN_THINKING_EFFORTS = frozenset({"low", "medium", "xhigh", "einstein", "spoon"})
+QWEN_INSTRUCT_EFFORTS = frozenset(f"i{effort}" for effort in QWEN_THINKING_EFFORTS)
+
+
 def normalize_qwen_reasoning_effort(value: Any, *, default: str) -> str:
-    """Map generic client tiers to the three Qwen3.8 template values."""
+    """Map generic tiers and native Qwen3.8 selectors to template values."""
+    # Older templates only know xhigh. A distinct High tier is opt-in.
+    high = "high" if ProxyHandler.reasoning_budget_high is not None else "xhigh"
     fallback = str(default or "medium").strip().lower()
-    if fallback not in {"low", "medium", "xhigh"}:
+    if fallback == "high":
+        fallback = high
+    elif fallback not in QWEN_THINKING_EFFORTS:
         fallback = "medium"
     raw = str(value or "").strip().lower()
     aliases = {
@@ -857,19 +945,36 @@ def normalize_qwen_reasoning_effort(value: Any, *, default: str) -> str:
         "minimal": "low",
         "low": "low",
         "medium": "medium",
-        "high": "xhigh",
+        "high": high,
         "max": "xhigh",
         "ultra": "xhigh",
         "xhigh": "xhigh",
+        "einstein": "einstein",
+        "spoon": "spoon",
+        "ilow": "ilow",
+        "imedium": "imedium",
+        "ixhigh": "ixhigh",
+        "ieinstein": "ieinstein",
+        "ispoon": "ispoon",
     }
     return aliases.get(raw, fallback)
+
+
+def split_qwen_reasoning_mode(effort: str) -> tuple[str, bool]:
+    """Return native template effort and whether the request explicitly wants instruct mode."""
+    if effort in QWEN_INSTRUCT_EFFORTS:
+        return effort[1:], True
+    return effort, False
 
 
 def reasoning_budget_for_effort(effort: str) -> int:
     budgets = {
         "low": ProxyHandler.reasoning_budget_low,
         "medium": ProxyHandler.reasoning_budget_medium,
+        "high": ProxyHandler.reasoning_budget_high or ProxyHandler.reasoning_budget_xhigh,
         "xhigh": ProxyHandler.reasoning_budget_xhigh,
+        "einstein": ProxyHandler.reasoning_budget_einstein,
+        "spoon": ProxyHandler.reasoning_budget_spoon,
     }
     return max(1, int(budgets.get(effort, ProxyHandler.reasoning_budget_medium)))
 
@@ -880,22 +985,24 @@ def responses_payload_to_tabby_chat(payload: dict[str, Any]) -> dict[str, Any]:
     # protocols.  Supplying both makes a model choose between incompatible
     # instructions, so a native-tool preflight would not be a fair test.
     native_tool_mode = ProxyHandler.native_tools and isinstance(tools, list)
+    wrapped_tools: list[dict[str, Any]] = []
+    if native_tool_mode:
+        for tool in declared_tools(tools, native=ProxyHandler.native_tools):
+            function = function_tool_schema(tool)
+            if function:
+                wrapped_tools.append({"type": "function", "function": function})
+
     chat_payload: dict[str, Any] = {
         "model": payload.get("model"),
         "messages": responses_input_to_messages(
             payload,
+            native_tools_sent=bool(wrapped_tools),
             tool_prompt=None if native_tool_mode else build_compact_tool_prompt(tools),
         ),
         "stream": False,
     }
-    wrapped_tools: list[dict[str, Any]] = []
-    if ProxyHandler.native_tools and isinstance(tools, list):
-        for tool in tools:
-            function = function_tool_schema(tool) if isinstance(tool, dict) else None
-            if function:
-                wrapped_tools.append({"type": "function", "function": function})
-        if wrapped_tools:
-            chat_payload["tools"] = wrapped_tools
+    if wrapped_tools:
+        chat_payload["tools"] = wrapped_tools
 
     tool_choice = payload.get("tool_choice")
     if ProxyHandler.native_tools and wrapped_tools and tool_choice is not None:
@@ -926,7 +1033,8 @@ def responses_payload_to_tabby_chat(payload: dict[str, Any]) -> dict[str, Any]:
         chat_payload["max_tokens"] = ProxyHandler.max_output_tokens
 
     has_tools = isinstance(tools, list) and bool(tools)
-    enable_thinking = ProxyHandler.enable_thinking
+    # A one-token client probe has no room for a reasoning budget or reserve.
+    enable_thinking = ProxyHandler.enable_thinking and chat_payload["max_tokens"] > 1
     if (
         enable_thinking
         and ProxyHandler.disable_thinking_for_tools
@@ -950,11 +1058,14 @@ def responses_payload_to_tabby_chat(payload: dict[str, Any]) -> dict[str, Any]:
         and ProxyHandler.tool_reasoning_effort
     ):
         requested_reasoning_effort = ProxyHandler.tool_reasoning_effort
-    native_reasoning_effort = normalize_qwen_reasoning_effort(
+    normalized_reasoning_effort = normalize_qwen_reasoning_effort(
         requested_reasoning_effort,
         default=ProxyHandler.reasoning_default_effort,
     )
-    if native_reasoning_effort == "none":
+    native_reasoning_effort, explicit_instruct_mode = split_qwen_reasoning_mode(
+        normalized_reasoning_effort
+    )
+    if explicit_instruct_mode or native_reasoning_effort == "none":
         enable_thinking = False
     reasoning_budget = 0
     if enable_thinking:
@@ -1003,7 +1114,7 @@ def responses_payload_to_tabby_chat(payload: dict[str, Any]) -> dict[str, Any]:
         "enable_thinking": enable_thinking,
         "preserve_thinking": ProxyHandler.preserve_thinking,
     }
-    if enable_thinking:
+    if enable_thinking or explicit_instruct_mode:
         chat_payload["chat_template_kwargs"]["reasoning_effort"] = (
             native_reasoning_effort
         )
@@ -1923,17 +2034,31 @@ def normalize_multiline_python_c(cmd: str) -> str:
     return f"{prefix}{rewritten}{suffix}"
 
 
+TEXT_HEREDOC_DETAIL = "a heredoc mentioning a text or data file was suppressed."
+
+
 def sanitize_exec_command(cmd: str) -> str:
     cleaned = cmd.strip()
     if not cleaned:
         return cleaned
-    if unclosed_shell_quote(cleaned):
+    client_budget = ProxyHandler.native_tools and RUNTIME_GUARD_CONFIG.profile == "balanced"
+    if (
+        client_budget
+        and len(cleaned) <= min(MAX_EXEC_COMMAND_CHARS, MAX_HEREDOC_COMMAND_CHARS)
+        and is_literal_text_write(cleaned)
+    ):
+        # Do not rewrite quoted text as shell syntax or a trailing XML tag.
+        return cleaned
+    program = quoted_python_input(cleaned, allow_prefixes=client_budget) if ProxyHandler.native_tools else None
+    if unclosed_shell_quote(program[1] if program else cleaned):
         return suppressed_exec_marker(
             "LOCAL_MODEL_TOOL_CALL_TRUNCATED: exec_command was suppressed because shell quotes were unbalanced."
         )
-    if "\n" in cleaned and re.search(r"\bpython3?\s+-c\s*['\"]", cleaned):
+    if not program and "\n" in cleaned and re.search(r"\bpython3?\s+-c\s*['\"]", cleaned):
         cleaned = normalize_multiline_python_c(cleaned)
-    bounded_cat = bounded_single_text_cat_command(cleaned)
+    # Native clients already limit tool results. A second line cutoff can
+    # silently omit a file's tail, and a pager can mask the command status.
+    bounded_cat = "" if client_budget else bounded_single_text_cat_command(cleaned)
     if bounded_cat:
         cleaned = bounded_cat
     elif command_looks_like_unbounded_read_dump(cleaned):
@@ -1963,14 +2088,29 @@ def sanitize_exec_command(cmd: str) -> str:
             re.IGNORECASE,
         )
     )
+    heredoc_limit = MAX_HEREDOC_COMMAND_CHARS
     if (
-        risky_text_write
-        or len(cleaned) > MAX_EXEC_COMMAND_CHARS
-        or (has_heredoc and len(cleaned) > MAX_HEREDOC_COMMAND_CHARS)
+        program
+        and (risky_text_write or len(cleaned) > heredoc_limit)
+        and len(cleaned) <= MAX_EXEC_COMMAND_CHARS
+        and RUNTIME_GUARD_CONFIG.profile == "balanced"
+        and printed_python_check(cleaned, literal_only=risky_text_write, allow_prefixes=client_budget)
     ):
+        # A standalone verification can use the normal command budget.
+        # Keep explicit limits and generated-file restrictions intact.
+        if "CODEX_TEXTGEN_MAX_HEREDOC_COMMAND_CHARS" not in os.environ:
+            heredoc_limit = MAX_EXEC_COMMAND_CHARS
+        risky_text_write = False
+    if len(cleaned) > MAX_EXEC_COMMAND_CHARS or (has_heredoc and len(cleaned) > heredoc_limit):
         return suppressed_exec_marker(
             "LOCAL_MODEL_TOOL_CALL_TOO_LARGE: an oversized generated command or heredoc was suppressed."
         )
+    if risky_text_write:
+        return suppressed_exec_marker(f"LOCAL_MODEL_TOOL_CALL_TOO_LARGE: {TEXT_HEREDOC_DETAIL}")
+    if program and not program[1]:
+        # The header and terminator were checked as one unit. No more
+        # shell or markup repair should touch the literal program.
+        return cleaned
     heredoc_match = re.search(r"<<-?\s*['\"]?([A-Za-z0-9_.-]+)['\"]?", cleaned)
     if heredoc_match and not re.search(
         rf"(?m)^{re.escape(heredoc_match.group(1))}\s*$",
@@ -1986,7 +2126,7 @@ def sanitize_exec_command(cmd: str) -> str:
     ).strip()
     if cleaned.endswith("|"):
         cleaned = cleaned.rstrip("|").rstrip() + " | head -500"
-    if re.search(r"\bgit\s+diff\b", cleaned):
+    if not client_budget and re.search(r"\bgit\s+diff\b", cleaned):
         safe_pagers = ("| head", "| sed", "| tail", "| rg", "| grep", "| awk")
         if "--stat" in cleaned and not any(pager in cleaned for pager in safe_pagers):
             cleaned += " | head -220"
@@ -2002,8 +2142,7 @@ def normalize_exec_workdir(parsed: dict[str, Any]) -> None:
     cmd = parsed.get("cmd")
     if not isinstance(workdir, str) or not isinstance(cmd, str):
         return
-    workdir = workdir.strip()
-    if not workdir or Path(workdir).exists():
+    if not workdir or workdir != workdir.strip() or Path(workdir).exists():
         return
     parent = Path(workdir).parent
     if not parent.exists():
@@ -2161,7 +2300,9 @@ def normalize_function_arguments(
     latest_user_text: str = "",
 ) -> str:
     del latest_user_text
-    normalized_name = normalize_tool_call_name(function_name)
+    # Dispatch retains the declared name. Apply the built-in tool policy to
+    # the explicit namespace alias as well, without fuzzy name repair.
+    normalized_name = declared_name(function_name).removeprefix("functions.")
     if isinstance(arguments, str):
         try:
             parsed = json_loads_lenient(arguments)
@@ -2220,6 +2361,11 @@ def normalize_function_arguments(
     return json.dumps(parsed, ensure_ascii=True, sort_keys=True)
 
 
+def declared_name(name: str) -> str:
+    # Legacy text repair is deliberately separate from typed tool dispatch.
+    return name if ProxyHandler.native_tools else normalize_tool_call_name(name)
+
+
 def allowed_tool_names(payload: dict[str, Any] | None) -> set[str]:
     if not isinstance(payload, dict):
         return set()
@@ -2227,10 +2373,19 @@ def allowed_tool_names(payload: dict[str, Any] | None) -> set[str]:
     tools = payload.get("tools")
     if not isinstance(tools, list):
         return names
-    for tool in tools:
-        function = function_tool_schema(tool) if isinstance(tool, dict) else None
+    choice = payload.get("tool_choice")
+    if choice == "none":
+        return names
+    for tool in declared_tools(tools, native=ProxyHandler.native_tools):
+        function = function_tool_schema(tool)
         if function:
-            name = normalize_tool_call_name(str(function.get("name") or ""))
+            name = declared_name(str(function.get("name") or ""))
+            if (
+                isinstance(choice, dict)
+                and choice.get("type") in ("function", "custom")
+                and (choice["type"] != tool.get("type") or name != tool_name(choice))
+            ):
+                continue
             if name:
                 names.add(name)
     return names
@@ -2242,11 +2397,11 @@ def required_tool_parameters(payload: dict[str, Any] | None, name: str) -> set[s
     tools = payload.get("tools")
     if not isinstance(tools, list):
         return set()
-    for tool in tools:
-        function = function_tool_schema(tool) if isinstance(tool, dict) else None
+    for tool in declared_tools(tools, native=ProxyHandler.native_tools):
+        function = function_tool_schema(tool)
         if not function:
             continue
-        tool_name_value = normalize_tool_call_name(str(function.get("name") or ""))
+        tool_name_value = declared_name(str(function.get("name") or ""))
         if tool_name_value != name:
             continue
         parameters = function.get("parameters")
@@ -2283,6 +2438,8 @@ def native_or_parsed_tool_calls(
             ]
     if isinstance(tool_calls, list) and tool_calls:
         return tool_calls, message_text
+    if ProxyHandler.native_tools:
+        return [], message_text
     parsed, cleaned = parse_xml_tool_calls(message_text)
     return parsed, cleaned
 
@@ -2311,15 +2468,23 @@ def chat_completion_to_response(
         )
 
     allowed = allowed_tool_names(request_payload)
+    request = request_payload or {}
+    goal_names = {method["name"] for method in native_goal_members(request.get("tools") or [], native=ProxyHandler.native_tools)}
+    custom_patch = ProxyHandler.native_tools and any(
+        is_patch_tool(tool) for tool in request.get("tools") or []
+    )
     output: list[dict[str, Any]] = []
     rejected: list[str] = []
     effective_history = list(raw_items)
-    seen_call_ids: set[str] = set()
+    call_ids = CallIds(raw_items)
     runtime_guard = RuntimeGuard(runtime_guard_config())
 
     for index, tool_call in enumerate(
         tool_calls if isinstance(tool_calls, list) else []
     ):
+        if output and request.get("parallel_tool_calls") is False:
+            rejected.append("only one tool call was permitted")
+            break
         if not isinstance(tool_call, dict):
             rejected.append("the upstream tool entry was not an object")
             continue
@@ -2327,7 +2492,7 @@ def chat_completion_to_response(
         if not isinstance(function, dict):
             rejected.append("the upstream tool entry had no function object")
             continue
-        name = normalize_tool_call_name(str(function.get("name") or ""))
+        name = declared_name(str(function.get("name") or ""))
         if not name:
             rejected.append("the upstream tool entry had no function name")
             continue
@@ -2338,7 +2503,31 @@ def chat_completion_to_response(
             continue
 
         raw_arguments = function.get("arguments")
-        if isinstance(raw_arguments, str):
+        clipped = ProxyHandler.native_tools and choice.get("finish_reason") == "length"
+        is_edit = name == "apply_patch" and custom_patch
+        patch = patch_input(raw_arguments) if is_edit and not clipped else None
+        unchanged = (
+            patch is not None and "exec_command" in allowed
+            and runtime_guard.config.enabled and runtime_guard.config.profile == "balanced"
+            and no_change_hunk(patch) and confirmed_patch_repeat(effective_history, patch)
+        )
+        invalid_edit = is_edit and (patch is None or unchanged)
+        if invalid_edit:
+            # Never forward a partial or repeated edit with the correction.
+            patch = None
+            if "exec_command" not in allowed:
+                rejected.append("apply_patch requires one complete patch in input")
+                continue
+            name = "exec_command"
+            parsed_arguments = {"cmd": RECOVERY_FEEDBACK["no_change"] if unchanged else BOUNDED_PATCH_FEEDBACK}
+        elif clipped:
+            if name != "exec_command":
+                rejected.append("the model reached its output limit during a tool call")
+                continue
+            parsed_arguments = {"cmd": BOUNDED_COMMAND_FEEDBACK}
+        elif patch is not None:
+            parsed_arguments = {"input": patch}
+        elif isinstance(raw_arguments, str):
             try:
                 parsed_arguments = json_loads_lenient(raw_arguments)
             except json.JSONDecodeError:
@@ -2352,9 +2541,11 @@ def chat_completion_to_response(
         if not isinstance(parsed_arguments, dict):
             rejected.append(f"function {name!r} arguments were not a JSON object")
             continue
-        missing_parameters = required_tool_parameters(request_payload, name) - set(
-            parsed_arguments
-        )
+        if ProxyHandler.native_tools and not (clipped or invalid_edit) and is_bridge_notice(name, parsed_arguments):
+            rejected.append("the model repeated a bridge notice instead of a tool action")
+            continue
+        required = required_tool_parameters(request_payload, name)
+        missing_parameters = required - set(parsed_arguments)
         if missing_parameters:
             missing = ", ".join(sorted(missing_parameters))
             rejected.append(
@@ -2363,10 +2554,39 @@ def chat_completion_to_response(
             continue
 
         normalized_arguments = normalize_function_arguments(name, parsed_arguments)
-        if contains_local_interface_marker(normalized_arguments):
+        marker = contains_local_interface_marker(normalized_arguments)
+        if invalid_edit or clipped or marker in ("LOCAL_MODEL_TOOL_CALL_TOO_LARGE", "LOCAL_MODEL_TOOL_CALL_TRUNCATED"):
+            if not (
+                ProxyHandler.native_tools
+                and runtime_guard.config.profile == "balanced"
+                and runtime_guard.config.enabled
+                and name == "exec_command"
+                and required <= {"cmd"}
+                and not contains_local_interface_marker(json.dumps(parsed_arguments))
+            ):
+                rejected.append(f"function {name!r} exceeded the local command-safety envelope")
+                continue
+            # Only a fixed notice can replace a rejected tool. The
+            # ordinary history, budget and permission checks still apply.
+            feedback = parsed_arguments["cmd"] if invalid_edit else BOUNDED_COMMAND_FEEDBACK
+            if marker and TEXT_HEREDOC_DETAIL in normalized_arguments:
+                feedback = BOUNDED_TEXT_FEEDBACK
+            if not unchanged:
+                feedback = bounded_feedback(
+                    effective_history, feedback,
+                    clipped_edit=is_edit and clipped, clipped_command=not is_edit and clipped,
+                )
+            if not feedback:
+                rejected.append("The local bridge stopped after repeated suppressed commands.")
+                continue
+            normalized_arguments = json.dumps({"cmd": feedback})
+        elif marker:
             rejected.append(
                 f"function {name!r} exceeded the local command-safety envelope"
             )
+            continue
+        if required - set(json.loads(normalized_arguments)):
+            rejected.append(f"function {name!r} lost a required parameter during validation")
             continue
         proposed = {
             "type": "function_call",
@@ -2375,45 +2595,23 @@ def chat_completion_to_response(
         }
         decision = runtime_guard.evaluate_proposed_call(effective_history, proposed)
         if decision.action == GuardAction.RECOVER:
-            # A recoverable duplicate must remain a tool turn.  Returning its
-            # explanation as an assistant message ends the agent turn before
-            # it can use the first read result or choose a distinct action.
-            # Keep the duplicated command suppressed and emit only this static,
-            # harmless marker for the client to execute.
-            call_id = str(
-                tool_call.get("id") or tool_call.get("call_id") or f"call_{index + 1}"
-            )
-            call_id = f"{call_id}_recovery"
-            if call_id in seen_call_ids:
-                call_id = f"{call_id}_{index + 1}"
-            seen_call_ids.add(call_id)
-            recovery_arguments = json.dumps(
-                {
-                    "cmd": (
-                        "printf '%s\\n' 'DUPLICATE_READ_ALREADY_DONE: duplicate read "
-                        "command was skipped; use the previous successful output and answer "
-                        "or continue with a different bounded command.'"
-                    )
-                },
-                separators=(",", ":"),
-            )
+            # Preserve the tool turn without issuing the original command.
+            if decision.metadata.get("completion") in ("read", "check", "intervening"):
+                call_id = call_ids.reserve({"id": check_notice_id(decision.args_hash)}, index + 1)
+            else:
+                call_id = call_ids.reserve(tool_call, index + 1, "_recovery")
+            feedback = RECOVERY_FEEDBACK.get(decision.metadata.get("completion"), DUPLICATE_READ_FEEDBACK)
+            recovery_arguments = json.dumps({"cmd": feedback}, separators=(",", ":"))
             item = {
                 "id": f"fc_{index + 1}_recovery",
                 "type": "function_call",
                 "status": "completed",
                 "call_id": call_id,
-                "name": "exec_command",
+                "name": name,
                 "arguments": recovery_arguments,
             }
             output.append(item)
-            effective_history.append(
-                {
-                    "type": "function_call",
-                    "call_id": call_id,
-                    "name": "exec_command",
-                    "arguments": recovery_arguments,
-                }
-            )
+            effective_history.append(item)
             continue
         if decision.action != GuardAction.ALLOW:
             rejected.append(
@@ -2421,29 +2619,18 @@ def chat_completion_to_response(
             )
             continue
 
-        call_id = str(
-            tool_call.get("id") or tool_call.get("call_id") or f"call_{index + 1}"
-        )
-        if call_id in seen_call_ids:
-            call_id = f"{call_id}_{index + 1}"
-        seen_call_ids.add(call_id)
+        call_id = call_ids.reserve(tool_call, index + 1)
         item = {
-            "id": f"fc_{index + 1}",
-            "type": "function_call",
+            "id": f"ctc_{index + 1}" if patch is not None else f"fc_{index + 1}",
+            "type": "custom_tool_call" if patch is not None else "function_call",
             "status": "completed",
             "call_id": call_id,
             "name": name,
-            "arguments": normalized_arguments,
+            **({"namespace": "goals"} if name in goal_names else {}),
+            **({"input": patch} if patch is not None else {"arguments": normalized_arguments}),
         }
         output.append(item)
-        effective_history.append(
-            {
-                "type": "function_call",
-                "call_id": call_id,
-                "name": name,
-                "arguments": normalized_arguments,
-            }
-        )
+        effective_history.append(item)
 
     if rejected and not output:
         message_text = "\n".join(dict.fromkeys(rejected))
@@ -2602,16 +2789,20 @@ def emit_responses_stream(
             )
             continue
 
-        if item_type == "function_call":
+        if item_type in {"function_call", "custom_tool_call"}:
+            custom = item_type == "custom_tool_call"
+            field = "input" if custom else "arguments"
+            event = "custom_tool_call_input" if custom else "function_call_arguments"
             added_item = {
                 "id": item["id"],
-                "type": "function_call",
+                "type": item_type,
                 "call_id": item["call_id"],
                 "name": item["name"],
-                "arguments": "",
+                **({"namespace": item["namespace"]} if "namespace" in item else {}),
+                field: "",
                 "status": "in_progress",
             }
-            arguments = item.get("arguments", "")
+            arguments = item.get(field, "")
             handler.wfile.write(
                 sse_event(
                     {
@@ -2624,7 +2815,7 @@ def emit_responses_stream(
             handler.wfile.write(
                 sse_event(
                     {
-                        "type": "response.function_call_arguments.delta",
+                        "type": f"response.{event}.delta",
                         "output_index": output_index,
                         "item_id": item["id"],
                         "delta": arguments,
@@ -2636,10 +2827,10 @@ def emit_responses_stream(
             handler.wfile.write(
                 sse_event(
                     {
-                        "type": "response.function_call_arguments.done",
+                        "type": f"response.{event}.done",
                         "output_index": output_index,
                         "item_id": item["id"],
-                        "arguments": arguments,
+                        field: arguments,
                         "name": item["name"],
                         "call_id": item["call_id"],
                     }
@@ -2728,7 +2919,10 @@ class ProxyHandler(BaseHTTPRequestHandler):
     reasoning_default_effort = DEFAULT_REASONING_DEFAULT_EFFORT
     reasoning_budget_low = DEFAULT_REASONING_BUDGET_LOW
     reasoning_budget_medium = DEFAULT_REASONING_BUDGET_MEDIUM
+    reasoning_budget_high = DEFAULT_REASONING_BUDGET_HIGH
     reasoning_budget_xhigh = DEFAULT_REASONING_BUDGET_XHIGH
+    reasoning_budget_einstein = DEFAULT_REASONING_BUDGET_EINSTEIN
+    reasoning_budget_spoon = DEFAULT_REASONING_BUDGET_SPOON
     reasoning_output_reserve_tokens = DEFAULT_REASONING_OUTPUT_RESERVE_TOKENS
     context_limit_tokens = DEFAULT_CONTEXT_LIMIT_TOKENS
     upstream_timeout_seconds = DEFAULT_UPSTREAM_TIMEOUT_SECONDS
@@ -2811,7 +3005,10 @@ class ProxyHandler(BaseHTTPRequestHandler):
                     reasoning_default_effort=self.reasoning_default_effort,
                     reasoning_budget_low=self.reasoning_budget_low,
                     reasoning_budget_medium=self.reasoning_budget_medium,
+                    reasoning_budget_high=self.reasoning_budget_high,
                     reasoning_budget_xhigh=self.reasoning_budget_xhigh,
+                    reasoning_budget_einstein=self.reasoning_budget_einstein,
+                    reasoning_budget_spoon=self.reasoning_budget_spoon,
                     reasoning_output_reserve_tokens=self.reasoning_output_reserve_tokens,
                     max_heredoc_command_chars=MAX_HEREDOC_COMMAND_CHARS,
                     max_exec_command_chars=MAX_EXEC_COMMAND_CHARS,
@@ -2917,7 +3114,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 "remaining_tool_count": meta["remaining_tool_count"],
                 "native_tools": ProxyHandler.native_tools,
                 "compact_tool_prompt": bool(
-                    chat_request.get("messages") and meta["remaining_tool_count"]
+                    not ProxyHandler.native_tools and meta["remaining_tool_count"]
                 ),
                 "forward_body_bytes": len(upstream_body),
                 "message_count": len(chat_request.get("messages", [])),
@@ -3160,7 +3357,7 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--reasoning-default-effort",
-        choices=["low", "medium", "xhigh"],
+        choices=["low", "medium", "high", "xhigh", "einstein", "spoon"],
         default=DEFAULT_REASONING_DEFAULT_EFFORT,
     )
     parser.add_argument(
@@ -3170,7 +3367,19 @@ def parse_args() -> argparse.Namespace:
         "--reasoning-budget-medium", type=int, default=DEFAULT_REASONING_BUDGET_MEDIUM
     )
     parser.add_argument(
+        "--reasoning-budget-high", type=int, default=DEFAULT_REASONING_BUDGET_HIGH,
+        help="Enable a separate High tier. When omitted, High uses XHigh.",
+    )
+    parser.add_argument(
         "--reasoning-budget-xhigh", type=int, default=DEFAULT_REASONING_BUDGET_XHIGH
+    )
+    parser.add_argument(
+        "--reasoning-budget-einstein",
+        type=int,
+        default=DEFAULT_REASONING_BUDGET_EINSTEIN,
+    )
+    parser.add_argument(
+        "--reasoning-budget-spoon", type=int, default=DEFAULT_REASONING_BUDGET_SPOON
     )
     parser.add_argument(
         "--reasoning-output-reserve-tokens",
@@ -3180,7 +3389,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--upstream-timeout-seconds", type=int, default=DEFAULT_UPSTREAM_TIMEOUT_SECONDS
     )
-    return parser.parse_args()
+    args = parser.parse_args()
+    if args.reasoning_budget_high is not None and args.reasoning_budget_high < 1:
+        parser.error("--reasoning-budget-high must be positive")
+    return args
 
 
 def main() -> None:
@@ -3208,6 +3420,7 @@ def main() -> None:
     ProxyHandler.preserve_thinking = args.preserve_thinking == "true"
     ProxyHandler.thinking_min_output_tokens = max(0, int(args.thinking_min_output_tokens))
     ProxyHandler.disable_thinking_for_tools = args.disable_thinking_for_tools == "true"
+    ProxyHandler.reasoning_budget_high = args.reasoning_budget_high
     ProxyHandler.reasoning_default_effort = normalize_qwen_reasoning_effort(
         args.reasoning_default_effort,
         default="medium",
@@ -3215,6 +3428,8 @@ def main() -> None:
     ProxyHandler.reasoning_budget_low = max(1, int(args.reasoning_budget_low))
     ProxyHandler.reasoning_budget_medium = max(1, int(args.reasoning_budget_medium))
     ProxyHandler.reasoning_budget_xhigh = max(1, int(args.reasoning_budget_xhigh))
+    ProxyHandler.reasoning_budget_einstein = max(1, int(args.reasoning_budget_einstein))
+    ProxyHandler.reasoning_budget_spoon = max(1, int(args.reasoning_budget_spoon))
     ProxyHandler.reasoning_output_reserve_tokens = max(
         0, int(args.reasoning_output_reserve_tokens)
     )

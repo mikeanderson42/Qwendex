@@ -120,6 +120,21 @@ def test_harness_gate_classifies_scope_and_blocks_mixed_staged_research():
     assert "research_surface" in result["blocking_categories"]
 
 
+def test_harness_gate_allows_maintainer_docs_but_blocks_unknown_neighbors():
+    gate = load_script_module("local_qwen_harness_gate")
+    staged = [
+        Path("scripts/local_qwen_bridge/patch_tool.py"),
+        Path("docs/development/decision-log.md"),
+        Path("docs/development/failure-modes.md"),
+    ]
+    scope = gate.evaluate_scope(staged, [])
+    assert scope["status"] == "pass"
+    assert scope["staged_categories"] == {"harness_core": 1, "harness_docs": 2}
+    mixed = gate.evaluate_scope([*staged, Path("docs/development/other.md")], [])
+    assert mixed["status"] == "fail"
+    assert mixed["blocking_categories"] == ["unknown"]
+
+
 def test_skillopt_wrapper_defaults_to_mock_and_refuses_casual_codex_budget(tmp_path):
     skillopt = load_script_module("local_qwen_skillopt_wrapper")
 

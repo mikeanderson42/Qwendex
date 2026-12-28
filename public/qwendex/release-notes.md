@@ -1,5 +1,19 @@
 # Release Notes
 
+## 0.6.14
+
+- Target Codex `0.180.0` and its matching code-mode host. Retain patch
+  support for `0.179.0`.
+- Translate declared custom patch calls for native Chat tools. Codex applies
+  edits under its own permissions. Preserve concurrent results and allow
+  verification after confirmed edits.
+- Honor single-agent local runs and distinguish High from XHigh reasoning.
+- Add native service controls to LLMStack and report interrupted commands.
+- Require complete acceptance results before runtime promotion and restore
+  the previous selection on a failed promotion receipt write.
+
+See [local connections and measured results](local-models.md).
+
 ## 0.6.13
 
 - Default new Qdex generations to `gpt-6.1-terra` with `max` effort and

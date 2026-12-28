@@ -423,6 +423,7 @@ def base_environment(isolation_root: Path, results_root: Path, run_id: str) -> d
         "QWENDEX_MANAGER_ROOT_AGENT_ID",
         "QWENDEX_MANAGER_LAUNCH_KEY",
         "QWENDEX_MANAGER_POLICY_HASH",
+        "QWENDEX_MANAGER_SESSION_STATE_FILE",
         "QWENDEX_STATE_MIGRATION_FAIL_AT",
         "QWENDEX_RUNTIME_FAIL_ACTIVATION_AT",
     ):

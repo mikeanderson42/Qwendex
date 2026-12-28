@@ -57,6 +57,29 @@ def state_env(tmp_path: Path, state_db: Path) -> dict[str, str]:
     }
 
 
+def load_manager_soak_module():
+    path = ROOT / "scripts" / "qwendex_manager_soak.py"
+    spec = importlib.util.spec_from_file_location("qwendex_manager_soak_test", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_manager_soak_busy_probe_isolated_from_ambient_session_state(tmp_path, monkeypatch):
+    soak = load_manager_soak_module()
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    monkeypatch.setenv("QWENDEX_MANAGER_SESSION_STATE_FILE", str(tmp_path / "ambient-session.json"))
+
+    environment = soak.base_environment(tmp_path / "isolation", repo, 0)
+
+    assert "QWENDEX_MANAGER_SESSION_STATE_FILE" not in environment
+    probe = soak.sqlite_busy_probe(environment, repo)
+    assert probe["failure_category"] == "sqlite_busy_or_locked"
+    assert probe["reported_bounded_failure"] is True
+
+
 def test_state_schema_v3_migration_is_backed_up_transactional_and_idempotent(tmp_path):
     state_db = tmp_path / "qwendex.sqlite"
     legacy_state(state_db)

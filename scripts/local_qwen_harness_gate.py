@@ -16,6 +16,7 @@ BLOCKING_MIX_CATEGORIES = {"research_surface", "unrelated", "unknown"}
 DEFAULT_RUFF_TARGETS = (
     "scripts/local_qwen_bridge/__init__.py",
     "scripts/local_qwen_bridge/exec_sanitizer.py",
+    "scripts/local_qwen_bridge/patch_tool.py",
     "scripts/local_qwen_bridge/responses.py",
     "scripts/local_qwen_bridge/server.py",
     "scripts/local_qwen_bridge/sse.py",
@@ -23,6 +24,7 @@ DEFAULT_RUFF_TARGETS = (
     "scripts/local_qwen_bridge/synthetic.py",
     "scripts/local_qwen_bridge/tool_parsing.py",
     "scripts/local_qwen_tool_envelope.py",
+    "scripts/local_qwen_runtime_guard.py",
     "scripts/local_qwen_response_shaping.py",
     "scripts/local_qwen_bridge_status.py",
     "scripts/local_qwen_document_section_recovery.py",
@@ -48,6 +50,8 @@ def classify_path(path: Path) -> str:
         return "skillopt_proposal"
     if text.startswith("results/local_qwen_harness_hardening/"):
         return "local_stack_receipt"
+    if text in {"docs/development/decision-log.md", "docs/development/failure-modes.md"}:
+        return "harness_docs"
     if text.startswith("public/qwendex/"):
         return "harness_docs"
     if text.startswith("config/qwendex/"):

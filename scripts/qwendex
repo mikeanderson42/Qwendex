@@ -2,4 +2,9 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+if [[ "${1:-}" == agent && "${2:-}" == hook && "${QWENDEX_RUNTIME_TREE:-}" == "$ROOT" &&
+      "${QWENDEX_RUNTIME_GENERATION_DIR:-}/tree" == "$ROOT" &&
+      -f "$ROOT/scripts/__pycache__/qwendex_cli.hook.pyc" ]]; then
+  exec python3 -B -P --check-hash-based-pycs always "$ROOT/scripts/qwendex_hook.py" "$@"
+fi
 exec python3 "$ROOT/scripts/qwendex_cli.py" "$@"

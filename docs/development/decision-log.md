@@ -1,5 +1,246 @@
 # Qwendex Development Decision Log
 
+## Allow a separate High budget on compatible templates
+
+The local bridge previously mapped both High and XHigh to the same template
+value. Operators can set `CODEX_TEXTGEN_REASONING_BUDGET_HIGH` or pass
+`--reasoning-budget-high` with a positive token count to enable a separate
+High effort. The bridge then advertises High in its status, forwards the
+requested tier and applies the normal output reserve. Profiles that omit
+the setting retain their existing High to XHigh mapping. Explicit XHigh
+requests keep their existing budget.
+
+## Cache CLI compilation for installed hooks
+
+Every pre-tool and post-tool hook starts a separate interpreter. Build
+one source-hash-checked CLI cache from the staged Python source before
+sealing the runtime tree. Include its digest in the generation manifest.
+Exclude incoming bytecode and keep the generated cache in the immutable
+generation. The cache contains code only. Each invocation still reads
+the event, resolves policy, runs the hook and records its normal result.
+
+The CLI and standalone recovery builder invoke the same isolated Python
+compiler with relative inputs. This keeps the caller's already loaded
+objects out of the bytecode serialization. Both build routes must return
+the same generation for identical inputs on the same interpreter.
+
+Only the pinned `agent hook` command selects the loader. It uses the
+generation's CLI source and a single cache path. Python checks the
+format and source hash, with in-memory compilation on a miss. Regular
+commands and source checkouts continue to run the CLI directly.
+
+## Recognize syntax checks when suppressing a repeat
+
+The words `exec` and `eval` can be literal mode arguments to Python's
+`compile`. For a completed, repeated inline check, count only exact
+mode literals before offering the existing fixed notice. Apply the same
+receipt, ordering and budget rules. Do not replay the duplicate or
+extend its command-size allowance.
+
+## Target Codex 0.180.0 for the Qwendex 0.6.14 development build
+
+Pin `rust-v0.180.0` at `cc8ab2ea5654c15673ca3095fee461c88429a0c3`,
+the normalized lockfile, source patch and the existing sandboxed V8
+152.2.0 assets. The renamed helper import belongs to the upstream source.
+Preserve it on both sides of the new patch and keep the 0.179.0 anchor.
+Both versions retain the existing worker inheritance and depth controls.
+Each runtime generation requires the matching code-mode host. The previous
+generation remains available for rollback. A local build grants no new
+production certification or publication status.
+
+## Honor explicit single-agent selection in local execution
+
+Codex 0.180.0 gives the multi-agent V2 feature priority over the
+`--no-subagents` preference. On a fresh `qdex exec --oss` request
+that explicitly selects a single agent, turn V2 off for that process
+and omit worker hints. The last selection before `--` wins. Keep the
+owner's instructions, output preferences, ordinary admission checks,
+Manager preflight and lifecycle records. The session marker only
+controls advice. Recompute it for each launch.
+
+The standalone local Codex launcher now explicitly selects one agent
+in `--minimal` mode. Interactive sessions, hosted requests and ordinary
+Manager launches retain their current policy.
+
+## Preserve client edits and tool turns in the native Responses bridge
+
+With `--native-tools`, the bridge exposes a client-declared custom
+`apply_patch` as a Chat function with one required string. It restores the
+raw patch and call ID in the Responses output and links the client result
+on replay. Codex still applies the patch and owns path checks, permissions
+and approval. Unsupported and ambiguous declarations stay unavailable.
+Native dispatch uses structured calls and exact names. Compact text parsing
+remains available for backends configured for that protocol.
+
+Keep the initial developer instructions in the system message. Group
+assistant commentary and parallel tool calls into a single Chat turn.
+Match results by call ID, including replies that arrive after another
+batch has started. Keep confirmed pairs when the next turn disables tools.
+Drop unmatched results and calls with missing or ambiguous IDs. Keep any
+commentary and warn about unconfirmed results without copying tool text
+into instructions. Stop at a new user request. After a native tool result,
+the next turn continues from that result. Repeating the
+tail of the task as a new user message obscured the actual request and the
+last tool result. Retain explicit recovery instructions for missing results,
+interface errors and loop decisions. A success receipt for a single update
+hunk with identical before and after text carries a warning to verify the
+file. The original result and patch remain available.
+
+If the client repeats that exact single unchanged hunk, keep the
+duplicate edit blocked. In balanced native mode, a unique successful
+receipt for the latest patch permits one fixed correction through a
+declared, permitted shell. Charge the notice to the same tool budgets.
+Further repeats, ambiguous results and duplicate changes still stop.
+
+Start the rolling read window at the first non-read action. A branch
+checkout often happens before the client reads the source. In balanced
+native mode, count revisits to a read in that window. Eight revisits in
+the last fifteen calls trigger the default stop. The compact path,
+the stricter profile and explicit read thresholds or windows still count
+every read. Custom patches count toward budgets and duplicate checks.
+Allow a fresh single-file check after a confirmed patch when the history
+shows the original read finished before that patch started. A file can
+be missing before an edit. A finished shell test or notice in between
+does not invalidate that order. Pending or contradictory receipts
+cannot establish the sequence.
+
+For native goal sessions, Codex declares a group of functions under
+the Responses namespace `goals`. Expose only its declared `create_goal`,
+`get_goal` and `update_goal` functions to a flat chat backend. Preserve
+the client schema and return the namespace on both streamed and
+completed calls. A restricted choice applies to the namespace and
+the name together. A same-named standalone tool takes precedence
+when both are available. Omit duplicate members and other namespaces.
+The client owns the goal lifecycle.
+
+The balanced native profile allows a bounded, literal text-file write.
+After suppressing an incomplete patch or a clipped or oversized shell
+command, the bridge can return a fixed feedback command. A second
+notice requires a successful notice result and evidence of progress.
+A fresh read or inline check with a successful, nonempty result qualifies.
+After a command warning, a new confirmed patch also qualifies if a
+subsequent command reaches the output limit. In that case suggest short
+checks and completion of the requested delivery.
+
+When the warning is the last tool and all previous calls have settled,
+switching to a patch can also qualify. If the patch hits its output
+limit, suggest checking the diff and finishing the work. If the client
+acknowledges the exact text-file warning and then produces a malformed
+patch, explain the required delimiters and added-line prefixes once.
+Never forward the partial edit. The same cap of two notices
+applies across all these cases. Both notices require a separately
+permitted shell and consume the normal call budgets. The rejected
+command or edit never runs. On native replay the model receives the
+notice result and call ID with empty arguments. Exact copies of the
+bridge's own notice commands are rejected. Hard stops,
+marker suppression and the stricter profile retain their existing roles.
+When replaying tool results, count emitted diagnostic lines once per result.
+Quoted constants in source code previously caused a false stop and removed
+the rest of the file from the model's context. Outgoing assistant text and
+command arguments still receive the original marker checks.
+
+An inline script that mentions a text or data filename can trigger
+the heredoc restriction even when the command fits both size limits.
+Explain that restriction in a fixed notice. Suggest a direct read or
+a declared patch tool. The notice shares the existing suppression
+budget with size, clipping and malformed patch feedback.
+
+In a completed Python heredoc, a greater-than comparison can resemble
+shell redirection. For duplicate feedback only, recognize a printed
+check with direct `open("path").read()` calls on literal paths. Require
+matching arguments and ordered, successful tool results. Skip the
+duplicate and return one fixed notice. This does not change the shell
+limits, the file restrictions, or eligibility to run a check again
+after an edit.
+
+The balanced guard also gives one retry hint for an immediate duplicate
+of a completed Git overview after a literal directory change. Check the
+original command, working directory and matching successful process result.
+This rule runs after the existing stop checks. It leaves general shell
+classification and the rolling read window unchanged.
+
+When a balanced native client attempts the same literal directory setup
+and listing after a confirmed success, suppress the command and allow a
+single fixed notice. Require the same directory in both parts, a matching
+working directory and a unique successful receipt. If the client repeats
+it again, stop. Every notice, including a duplicate read in a parallel
+batch, must fit both the run budget and the remaining turn budget.
+
+Numbering a temporary script can hide an otherwise identical loop.
+In balanced native mode with the default read policy, check consecutive
+Python probes named `/tmp/checkN.py` or `/tmp/probeN.py`. After three
+matching, successful, sequential checks, replace the next numbered
+probe with one fixed notice. Require the same quoted program, invocation,
+working directory, options and nonempty output. An immediate repeat stops.
+Keep the original mutation keys and all existing call limits. Never use
+the comparison to authorize a command or treat an edit as complete.
+
+The same failure can recur when a secondary program runs the test.
+After six consecutive numbered scratch checks with the same diagnostic,
+replace the seventh with a fixed correction. Require successful outer
+commands, a nonzero child status, a frame naming the temporary source,
+and a terminal exception. Compare the program literally. Allow the
+number to change only in its temporary path, companion executable and
+matching stack frames. Changed output or an intervening tool breaks
+the sequence. This signal records a repeated failure and never credits a
+successful test. All ordinary invocation keys and budgets still apply.
+
+The same six-result window covers a direct printed Python check with
+an explicit shell exit report. Require nonempty matching output followed
+by a single successful status. A prior conflicting status or traceback
+cannot establish success. For recurring errors, keep unrelated paths such
+as library frames literal so a change in the environment breaks the match.
+
+A completed inline Python check may need to run again after a successful
+edit. Match the original command, working directory and ordered tool results.
+An independent completed check can intervene. Overlapping calls do not
+establish whether a check saw an edit. Each receipt needs a unique
+call of the matching type, an exit status and an output section.
+The balanced guard suppresses an unchanged repeat and gives the model a
+chance to use the previous result. The default native notice directs the
+model to make the requested change or answer from the evidence. A second
+unchanged attempt stops. A redirect in the shell header and file
+operations in the script remain subject to the write checks. Quoted
+program input is separate from subsequent shell syntax. In balanced native
+mode a standalone print check can use the shell command budget unless an
+explicit heredoc limit applies. Recognize quoted Python input with or
+without a lone dash. For quote parsing and sizing printed checks in
+balanced native mode, also recognize one literal `cd` followed by `&&`
+and the interpreter, including Python under `/usr/bin/`. Keep the
+full command length for limits and the original command for history.
+A literal print of a sample filename is distinct
+from a file write. This is a loop and size heuristic. The
+client still controls command permissions and execution.
+
+Two different inline Python checks can complete before either is
+repeated. In balanced native mode with default read settings, identify
+each skipped check by a short digest of its existing loop key in the
+replacement call ID. This keeps a correction for one check from
+consuming the other check’s first correction. Require separate serial
+success receipts and keep ambiguous or repeated notices blocked.
+When a shell operation such as a branch change intervenes, the prior
+check may be stale. In that case the only permitted replacement is a
+fixed notice that directs the client to verify current state. This
+never reruns the check or credits an edit. The client retains control
+of permissions and all call limits still apply.
+
+For balanced native loop detection, count each tagged read notice
+against the original command in that user turn. Different reads
+generate the same fixed feedback. Counting the feedback text made
+unrelated reads look identical and could end a productive turn.
+Every notice still consumes a slot. A fifth consecutive request or a
+sixth request across the turn for the same tagged read still triggers
+the default limit. Preserve the separate one-time hint for a Git overview
+after a directory change. Keep the raw history for execution and receipt
+checks and retain the existing behavior for unrecognized notices.
+
+Use the balanced native client's output budget for single-file reads and
+Git diffs. A line cutoff silently hid part of short text files, and piping
+a diff through a pager could mask its exit status. The multi-file dump
+guard, compact path and stricter profile retain their separate checks.
+
+Verify the contract with `python3 -m pytest -q tests/smoke/test_local_qwen_native_tools.py tests/smoke/test_local_qwen_runtime_guard.py`.
+
 ## 2026-12-19 — Qwendex 0.6.13 and Codex 0.179.0
 
 Pin npm `@openai/codex@0.179.0` and the official `rust-v0.179.0` commit
@@ -19,6 +260,14 @@ second turn without a second startup hook. Reuse the original read-only
 identity, check capacity under the spawn lock, and retain separate results
 for distinct worker turns. Keep ordinary planning advisory and enforce
 strict reservation at tool admission for owner integrations.
+
+## 2026-12-11 — Local Codex 0.177.3 build
+
+Pin the official `rust-v0.177.3` commit
+`58a34cdec07973026e933ce8ee6d436df11d22b9` for the development runtime.
+Reuse the 0.177.1 patch contract with one Apps cache snapshot lookup before
+the startup cancellation checks. Keep the Rust 1.99.1 and sandboxed Rusty V8
+152.2.0 pins for the matching Codex and code-mode host pair.
 
 ## 2026-12-11 — Codex 0.177.1
 
@@ -275,6 +524,18 @@ Reason: the Codex release changes both public handler signatures and internal
 MCP startup state. A version-specific fail-closed rebase, measured source and
 lock digests, and fresh source compilation preserve the supported Qdex boundary
 without changing direct stock-Codex use.
+
+## Isolated Manager Acceptance State
+
+Decision: offline Manager acceptance and its metadata-only soak remove any
+ambient `QWENDEX_MANAGER_SESSION_STATE_FILE` before constructing an isolated
+fixture environment. The bounded SQLite-busy probe therefore exercises the
+fixture state database rather than an inherited live Qdex session-control file.
+
+Reason: a Manager-launched acceptance command can inherit the parent session
+state path. Without clearing it, mode changes bypass the isolated SQLite
+transaction, turning a required bounded-lock check into a false success and
+blocking otherwise valid generation-bound acceptance evidence.
 
 ## Authenticated Nested Spawn and Read-Only Flag Closure
 
@@ -1602,6 +1863,22 @@ activation or live-session restart. Keeping candidate evidence generation-local
 preserves the active selector and prevents an owner from mistaking an unactivated
 structural receipt for the runtime currently serving new launches.
 
+## Evidence-Gated Known-Good Promotion
+
+Decision: `scripts/qwendex runtime promote --generation <id>` may mark the
+currently selected, validated generation as `known_good` only when an explicit
+generation-bound capability receipt and a passing Manager acceptance summary
+match its contract, source, hook, Codex, and artifact digests. The command
+records a private promotion receipt and never changes `current` or `previous`.
+
+Reason: activation intentionally preserves the prior rollback target and is not
+an evidence decision. A same-generation activation is a no-op, so there was no
+safe lifecycle operation for an owner to fold fresh structural and acceptance
+evidence into the rollback selector. Promotion is fail-closed and remains a
+rollback/readiness marker only; the capability receipt stays structural-only,
+and live process identity or provider attestation must still be supplied by the
+downstream operator.
+
 ## 2026-08-16 Owner-Managed Candidate Qualification
 
 Decision: build and qualify the current source worktree as candidate generation
@@ -1632,3 +1909,26 @@ or select a distinct action. Rendering recovery as ordinary assistant text
 ended otherwise valid tool workflows and made structured grounding fail before
 the model could complete its task. The marker command has no user-derived
 arguments, writes nothing, and preserves duplicate-read suppression.
+
+
+## 2026-11-09: Native LLMStack service control and compact console
+
+LLMStack now dispatches explicitly configured services to tmux, user systemd,
+or an existing Docker container, with manager observation, endpoint readiness,
+and verified stop outcomes. Optional services remain on demand; provider launches
+start their required dependency chains. Profile reload stops the previous owner
+before persisting a new selection, and selector-only changes cannot abandon a
+live backend. Native tuning stays with the external host configuration.
+
+The default console is a narrow-terminal dashboard with everyday lifecycle/chat
+controls; advanced provider/project tools remain available. Public code contains
+only generic manager contracts. Machine service names, model catalogs, installed
+runtimes, cleanup receipts and host routing remain operator-local.
+
+## Runtime promotion and interrupted stack commands
+
+Require matching acceptance profiles, completed test counts and explicit
+failure counts before promoting a runtime. Restore the prior selection if
+the promotion receipt cannot be written. Operators can still exit the console
+with Ctrl+C or EOF. Standalone service actions report interruption as a
+nonzero exit so callers can check the actual service state.

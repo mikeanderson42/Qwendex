@@ -202,6 +202,7 @@ def base_environment(root: Path, repo: Path, session_index: int) -> dict[str, st
         "QWENDEX_MANAGER_ROOT_AGENT_ID",
         "QWENDEX_MANAGER_LAUNCH_KEY",
         "QWENDEX_MANAGER_POLICY_HASH",
+        "QWENDEX_MANAGER_SESSION_STATE_FILE",
         "QWENDEX_MANAGER_RUNTIME_IDENTITY",
     ):
         environment.pop(key, None)

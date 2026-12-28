@@ -1,32 +1,38 @@
 # Qwendex
 
-Qwendex is a Codex-native operator harness for GPT-first work with bounded local
-Qwen support. Codex remains the execution plane; Qwendex adds routing, local
-runtime checks, receipts, manager state, validation gates, and optional Codex TUI
-integration around that plane.
+Run Codex with a local model alongside it. Keep the main session on your
+chosen model, send a bounded task to local Qwen, or run a dedicated Codex
+session against a local Chat Completions server. Qwendex records which route
+ran and checks the local connection before handing it work.
 
-This repository is the public Qwendex build surface. It does not ship model
-weights, private runtime state, credentials, logs, transcripts, or host-specific
-model paths.
+[Quickstart](public/qwendex/quickstart.md) · [Connect a local model](public/qwendex/local-models.md) · [Test results](public/qwendex/local-models.md#what-we-measured) · [Release notes](public/qwendex/release-notes.md)
 
-## What Qwendex Is
+## When to use Qwendex
 
-Qwendex is for operators who want Codex as the authority for execution and
-review, while using local Qwen only for bounded, evidence-backed work. Local
-Qwen can assist through configured seats and guarded routes, but GPT/Codex
-remains authority for release, security, architecture, protocol, and public
-claims.
+Stock Codex already reads files, runs commands, edits code and supports local
+providers. If one provider and the standard Codex workflow cover your needs,
+you can keep using `codex`. Qwendex adds a separate launcher, `qdex`, and
+a CLI, `scripts/qwendex`, for work that crosses providers or needs a record
+of what ran.
 
-The public contract is intentionally narrow:
+| You want to… | What Qwendex adds |
+| --- | --- |
+| Give a local model a small review while keeping your main session | Check local availability, route eligible tasks and inspect the execution receipt. Auto routing can fall back to your configured primary provider. |
+| Edit with a local model that speaks Chat Completions | Translate Codex Responses requests, including the patch tool, and match tool results by call ID. Codex still applies edits under its normal permissions. |
+| See and change how a session delegates | The supported Codex patch adds Manager, terse output and local routing controls to the terminal. The main agent retains review and publication decisions. |
+| Upgrade between sessions | Pin each Qdex session to its own validated runtime. New launches pick up the new version while existing sessions keep theirs. |
 
-- `scripts/qwendex` is the primary CLI.
-- JSON commands return a stable envelope with status, summary, artifacts,
-  next actions, errors, and version.
-- Local Qwen routes are advisory and receipt-backed.
-- Manager Mode adds advisory delegation guidance and lifecycle observability
-  through the supported patched Codex runtime; it does not become an authority
-  gate over prompts, root tools, publication, or final responses.
-- Public behavior is backed by smoke tests, evals, and release gates.
+## What we tested
+
+In a small local coding comparison, **Qdex and OpenCode each passed 6/6**
+with Muse Glimmer 1.5 30B. OpenCode finished sooner. The clearest benefit
+for Codex was tool compatibility. In a separate edit check, stock Codex and
+Qdex both read the file but missed the edit on the direct connection. Both
+applied and verified it through the Qwendex bridge.
+
+[See timings, test setup and limitations](public/qwendex/local-models.md#what-we-measured),
+including a hosted Codex comparison. These are development checks on selected
+tasks. They do not establish a leaderboard rank or a general speed advantage.
 
 ## What Is Included
 
@@ -67,7 +73,7 @@ Manager routing is per lane. The main Codex session keeps the user's selected
 model and reasoning. Low-risk bounded lanes may use local Qwen; high-risk lanes
 escalate to GPT/Codex authority.
 
-Qwendex `0.6.13` installs validated runtime generations side by side. Each
+Qwendex `0.6.14` installs validated runtime generations side by side. Each
 Qdex process is pinned to one immutable source/binary/config contract;
 activation affects only new sessions, and shell recovery can restore the prior
 known-good generation without invoking Qdex. Stock Codex supports Qwendex's
@@ -100,7 +106,7 @@ Clone a published tagged release into the default Qwendex root:
 git clone https://github.com/mikeanderson42/Qwendex.git ~/qwendex-dev
 cd ~/qwendex-dev
 git fetch --tags origin
-git switch --detach <published-release-tag>
+git switch --detach v0.6.14
 ```
 
 Use the annotated tag from the GitHub release for a reproducible checkout.
@@ -123,7 +129,7 @@ scripts/qwendex_install_deps --check --json
 The supported runtime baseline is Bash 4+ and Python 3.11+; the dependency
 receipt blocks older interpreters instead of failing later in Qwendex startup.
 
-The installer requires `@openai/codex@0.179.0`, matching the current
+The installer requires `@openai/codex@0.180.0`, matching the current
 native-patch compatibility contract. For intentional compatibility testing,
 override both `QWENDEX_CODEX_NPM_SPEC` and
 `QWENDEX_CODEX_REQUIRED_VERSION`.
@@ -337,6 +343,7 @@ claims require GPT/Codex review and the appropriate Qwendex verification tier.
 
 - [Public docs index](public/qwendex/README.md)
 - [Quickstart](public/qwendex/quickstart.md)
+- [Local model connections and test results](public/qwendex/local-models.md)
 - [Architecture](public/qwendex/architecture.md)
 - [Operations](public/qwendex/operations.md)
 - [LLMStack](public/qwendex/llmstack.md)
@@ -353,16 +360,14 @@ claims require GPT/Codex review and the appropriate Qwendex verification tier.
 
 ## Current Release / Known Limits
 
-This checkout is seeded as `v0.6.13` and supports Codex `0.179.0`.
-The previous `v0.6.12` source tag supports Codex `0.177.1`.
-It includes the supported-Codex update,
-state-schema/runtime isolation fixes, advisory Agent Management boundary, and
-validated Agent Manager/Kaveman/Local TUI controls described in the release
-notes. Its
-source-bound Manager production validation summary is generated only after the
-offline, live, self-hosting, fresh-install, upgrade, rollback, and release
-tiers pass. The annotated tag and GitHub release are created only after the
-publication gates pass.
+This release is seeded as `v0.6.14` and targets Codex `0.180.0`.
+The `v0.6.13` source tag targets Codex `0.179.0`. See the release notes
+for the changes to native tools and the supported Codex build.
+
+The project generates a Manager production validation summary for a source
+revision only after the offline, live, self-hosting, fresh-install, upgrade,
+rollback and release checks pass. The annotated tag and GitHub release
+follow the publication checks.
 
 Known limits:
 
@@ -375,11 +380,11 @@ Known limits:
   are not yet a general permission engine in the public CLI.
 - Patched Codex footer and hotkeys depend on a supported source checkout and a
   rebuilt Codex binary.
-- Native Manager delegation integration is certified only on the tested Linux /
-  Codex `0.179.0` canonical patch combination. Stock Codex remains supported for
+- Native Manager delegation requires the matching patched Linux build.
+  Stock Codex remains supported for
   standalone Qwendex CLI functions without that patched capacity, depth, wait,
   child-tool-surface, or lifecycle-observability integration.
-- Qdex keeps Codex 0.147 history persistence, memories, external-agent memory
+- Qdex keeps history persistence, memories, external-agent memory
   import, and passive-screen Chronicle memory disabled; it rejects app-server,
   remote, profiles, and caller-supplied role activation. Trusted projects may
   contain passive native role definitions without blocking launch, but the

@@ -37,7 +37,7 @@ except ModuleNotFoundError:  # Support direct importlib loading from repository 
     seal_native_reservation_projection = _native_reservation_module.seal_native_reservation_projection
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "0.6.13"
+VERSION = "0.6.14"
 EXEC_PROMPT_MAX_BYTES = 64 * 1024
 CONFIG_DIR = ROOT / "config" / "qwendex"
 DEFAULT_PROJECT_CONFIG = CONFIG_DIR / "qwendex.json"
@@ -957,6 +957,11 @@ CODEX_PATCH_MANIFESTS["0.177.3"] = {
 CODEX_PATCH_MANIFESTS["0.179.0"] = {
     **CODEX_PATCH_MANIFESTS["0.177.3"],
     "codex_tag": "rust-v0.179.0",
+}
+
+CODEX_PATCH_MANIFESTS["0.180.0"] = {
+    **CODEX_PATCH_MANIFESTS["0.179.0"],
+    "codex_tag": "rust-v0.180.0",
 }
 
 DEFAULT_CONFIG: dict[str, Any] = {
@@ -5765,7 +5770,7 @@ def codex_source_patch_specs(version: str) -> list[dict[str, Any]]:
     marker = f"// {QWENDEX_CODEX_PATCH_MARKER}"
     if version not in CODEX_PATCH_MANIFESTS:
         return []
-    if version in {"0.177.1", "0.177.3", "0.179.0"}:
+    if version in {"0.177.1", "0.177.3", "0.179.0", "0.180.0"}:
         return codex_177_source_patch_specs(version)
     if version == "0.174.0":
         return codex_174_source_patch_specs()
@@ -10287,7 +10292,10 @@ def codex_177_source_patch_specs(version: str) -> list[dict[str, Any]]:
             path = "codex-rs/core/src/config/agent_config_tests.rs"
         replacements = []
         for old, new in spec["replacements"]:
-            if path.endswith("codex-mcp/src/rmcp_client.rs"):
+            if version == "0.180.0" and path.endswith("core/src/thread_spawn.rs"):
+                old = old.replace("explicit_program_for_spawn", "explicit_program_for_agent")
+                new = new.replace("explicit_program_for_spawn", "explicit_program_for_agent")
+            elif path.endswith("codex-mcp/src/rmcp_client.rs"):
                 new = new.replace(
                     """pub(crate) fn has_non_empty_codex_apps_tools_cache(&self) -> bool {
         self.codex_apps_tools_cache_context
@@ -10302,7 +10310,7 @@ def codex_177_source_patch_specs(version: str) -> list[dict[str, Any]]:
 """,
                 )
             elif path.endswith("codex-mcp/src/connection_manager.rs"):
-                if version == "0.179.0" and "reconnect_failed_startup" in old:
+                if version in {"0.179.0", "0.180.0"} and "reconnect_failed_startup" in old:
                     # Preserve the upstream opt-out when carrying cache readiness
                     # into the startup summary.
                     old = old.replace(
@@ -10357,7 +10365,7 @@ def codex_177_source_patch_specs(version: str) -> list[dict[str, Any]]:
         cache_key.clone(),
     );""",
                 )
-                if version == "0.179.0":
+                if version in {"0.179.0", "0.180.0"}:
                     new = new.replace("        http_status: None,\n", "        http_status: None,\n        retryable_since: None,\n")
                 new = new.replace(
                     """    assert!(startup_failure_uses_cached_codex_apps_tools(
@@ -10420,7 +10428,7 @@ def codex_177_source_patch_specs(version: str) -> list[dict[str, Any]]:
 """,
                         "                            expose_spawn_agent_model_overrides: false,\n",
                     ))
-            elif version == "0.179.0" and path.endswith("agent/host/spawn_tests.rs"):
+            elif version in {"0.179.0", "0.180.0"} and path.endswith("agent/host/spawn_tests.rs"):
                 if "let child_config = child.config().await;" in new:
                     # The invoking step can override the turn's initial settings.
                     new = new[:new.index("    assert_eq!(")] + """    let settings = &call.step_context.settings;
@@ -10433,12 +10441,12 @@ def codex_177_source_patch_specs(version: str) -> list[dict[str, Any]]:
         settings.effective_reasoning_effort()
     );
 """
-            elif version == "0.179.0" and path.endswith("multi_agents_tests.rs"):
+            elif version in {"0.179.0", "0.180.0"} and path.endswith("multi_agents_tests.rs"):
                 new = new.replace(
                     "session.services.agent_control = Arc::new(manager.agent_control());",
                     "set_agent_control(&mut session, manager.agent_control());",
                 )
-            elif version == "0.179.0" and path.endswith("agent/child_config.rs"):
+            elif version in {"0.179.0", "0.180.0"} and path.endswith("agent/child_config.rs"):
                 new = new.replace(
                     "turn.multi_agent_version == MultiAgentVersion::V2",
                     "turn.multi_agent_version.uses_v2_runtime()",
@@ -10451,7 +10459,7 @@ def codex_177_source_patch_specs(version: str) -> list[dict[str, Any]]:
     fork_turns: Option<String>,""",
                 )
             replacements.append((old, new))
-        if version == "0.179.0" and path.endswith("tools/spec_plan_tests.rs"):
+        if version in {"0.179.0", "0.180.0"} and path.endswith("tools/spec_plan_tests.rs"):
             replacements.extend([
                 (
                     """    for property in ["model", "reasoning_effort"] {
@@ -10547,7 +10555,7 @@ def apply_codex_source_patch(source: Path, version: str, *, dry_run: bool = Fals
     # Keep the rebase fail-closed: validate every source replacement before
     # writing any file.  The 0.147/0.150 contract also requires unique anchors so
     # a broad fragment cannot silently duplicate a patched Rust test.
-    strict_anchor_cardinality = version in {"0.147.0", "0.150.0", "0.153.1", "0.154.0", "0.155.0", "0.157.1", "0.158.0", "0.159.3", "0.164.0", "0.167.1", "0.169.1", "0.171.0", "0.174.0", "0.177.1", "0.177.3", "0.179.0"}
+    strict_anchor_cardinality = version in {"0.147.0", "0.150.0", "0.153.1", "0.154.0", "0.155.0", "0.157.1", "0.158.0", "0.159.3", "0.164.0", "0.167.1", "0.169.1", "0.171.0", "0.174.0", "0.177.1", "0.177.3", "0.179.0", "0.180.0"}
     original_texts: dict[str, str] = {}
     updated_texts: dict[str, str] = {}
     for spec in specs:
@@ -13065,6 +13073,8 @@ def agent_mode_context(
     *,
     config: Mapping[str, Any] | None = None,
 ) -> str:
+    if os.environ.get("QWENDEX_LOCAL_SINGLE_AGENT") == "1":
+        return agent_output_policy_context(agent_policy, config=config)
     mode = str(agent_policy.get("mode") or "medium")
     contracts = {
         "off": "Off mode: do not spawn subagents unless explicitly requested; keep work in the main session.",
@@ -15711,7 +15721,11 @@ def evaluate_agent_hook(
         return "pass", {
             "hookSpecificOutput": {
                 "hookEventName": canonical,
-                "additionalContext": agent_mode_context(agent_policy, config=config),
+                "additionalContext": (
+                    "This local session runs with a single agent."
+                    if os.environ.get("QWENDEX_LOCAL_SINGLE_AGENT") == "1"
+                    else agent_mode_context(agent_policy, config=config)
+                ),
             }
         }, {}
     if canonical == "UserPromptSubmit":
@@ -15810,7 +15824,7 @@ def evaluate_agent_hook(
             except Exception:
                 pass
         additional_context = agent_mode_context(agent_policy, config=config)
-        if prompt_update is not None:
+        if prompt_update is not None and os.environ.get("QWENDEX_LOCAL_SINGLE_AGENT") != "1":
             decision = prompt_update["manager_decision"]
             plan = prompt_update["agent_plan"]
             assignments = list(plan.get("assignments") or [])
@@ -21107,11 +21121,14 @@ def command_line() -> argparse.ArgumentParser:
     runtime = sub.add_parser("runtime")
     runtime.add_argument(
         "action",
-        choices=["status", "generations", "build", "activate", "rollback", "prune"],
+        choices=["status", "generations", "build", "activate", "promote", "rollback", "prune"],
         nargs="?",
         default="status",
     )
     runtime.add_argument("--candidate", default="")
+    runtime.add_argument("--generation", default="")
+    runtime.add_argument("--capability-receipt", default="")
+    runtime.add_argument("--acceptance-summary", default="")
     runtime.add_argument("--source-root", default="")
     runtime.add_argument("--runtime-root", default="")
     runtime.add_argument("--codex-bin", default="")

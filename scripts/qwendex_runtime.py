@@ -19,6 +19,7 @@ import shutil
 import sqlite3
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 import tomllib
@@ -296,6 +297,8 @@ def runtime_source_files(source_root: Path) -> list[str]:
     for relative in sorted(set(output.splitlines())):
         if not relative or not path_allowed(relative):
             continue
+        if "__pycache__" in Path(relative).parts or relative.endswith((".pyc", ".pyo")):
+            continue
         source = source_root / relative
         if not source.exists() and not source.is_symlink():
             continue
@@ -314,6 +317,16 @@ def runtime_source_files(source_root: Path) -> list[str]:
     return paths
 
 
+def tree_entry(destination: Path, target: Path) -> dict[str, Any]:
+    info = target.stat()
+    return {
+        "path": target.relative_to(destination).as_posix(),
+        "bytes": info.st_size,
+        "sha256": sha256_file(target),
+        "executable": bool(info.st_mode & stat.S_IXUSR),
+    }
+
+
 def copy_runtime_tree(source_root: Path, destination: Path, files: list[str]) -> list[dict[str, Any]]:
     manifest: list[dict[str, Any]] = []
     for relative in files:
@@ -325,16 +338,25 @@ def copy_runtime_tree(source_root: Path, destination: Path, files: list[str]) ->
             shutil.copy2(resolved, target)
         else:
             shutil.copy2(source, target)
-        mode = target.stat().st_mode
-        manifest.append(
-            {
-                "path": relative,
-                "bytes": target.stat().st_size,
-                "sha256": sha256_file(target),
-                "executable": bool(mode & stat.S_IXUSR),
-            }
-        )
+        manifest.append(tree_entry(destination, target))
     return manifest
+
+
+def compile_hook_cache(destination: Path) -> dict[str, Any]:
+    # The CLI and the standalone recovery command load different modules.
+    # Their interned objects can change the serialized bytecode. Compile in
+    # the same isolated interpreter state using only relative filenames.
+    source = "scripts/qwendex_cli.py"
+    cache = "scripts/__pycache__/qwendex_cli.hook.pyc"
+    build = (
+        "import py_compile, sys\n"
+        "py_compile.compile(sys.argv[1], cfile=sys.argv[2], doraise=True, optimize=0, "
+        "invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH)"
+    )
+    result = run_command([sys.executable, "-I", "-S", "-B", "-c", build, source, cache], cwd=destination)
+    if result.returncode:
+        raise RuntimeContractError(result.stderr.strip() or "hook cache compilation failed")
+    return tree_entry(destination, destination / cache)
 
 
 def combined_digest(paths: Iterable[Path]) -> str:
@@ -562,6 +584,7 @@ def install_generation_hooks(
     codex_home = generation_dir / "codex_home"
     environment = os.environ.copy()
     environment.update({key: str(value) for key, value in runtime_env.items()})
+    environment["PYTHONDONTWRITEBYTECODE"] = "1"
     result = run_command(
         [str(qwendex), "agent", "hook-config", "--install", "--codex-home", str(codex_home), "--json"],
         cwd=tree,
@@ -705,6 +728,7 @@ def validate_generation(
     if execute_smoke and not errors:
         environment = os.environ.copy()
         environment.update({key: str(value) for key, value in (manifest.get("runtime_env") or {}).items()})
+        environment["PYTHONDONTWRITEBYTECODE"] = "1"
         with tempfile.TemporaryDirectory(prefix="qwendex-runtime-smoke-") as raw_temp:
             temp = Path(raw_temp)
             environment["QWENDEX_STATE_DB"] = str(temp / "state.sqlite")
@@ -793,6 +817,7 @@ def build_generation(
         tree = staging / "tree"
         tree.mkdir(parents=True)
         tree_manifest = copy_runtime_tree(source_root, tree, files)
+        tree_manifest.append(compile_hook_cache(tree))
         tree_digest = digest_json(tree_manifest)
         config_dir = tree / "config" / "qwendex"
         config_digest = combined_digest(
@@ -1030,6 +1055,295 @@ def activate_generation(runtime_root: Path, generation_id: str) -> dict[str, Any
             )
             raise
         return updated
+
+
+def _require_digest_field(
+    payload: Mapping[str, Any],
+    field: str,
+    expected: str,
+    errors: list[str],
+) -> None:
+    actual = str(payload.get(field) or "")
+    if actual != expected:
+        errors.append(f"{field}_mismatch")
+
+
+def _check_acceptance_counts(profile: str, results: Any, errors: list[str]) -> None:
+    if not isinstance(results, Mapping):
+        errors.append(f"acceptance_{profile}_test_results_missing")
+        return
+    collected = results.get("tests_collected")
+    passed = results.get("tests_passed")
+    if type(collected) is not int or type(passed) is not int or collected <= 0 or passed != collected:
+        errors.append(f"acceptance_{profile}_test_counts_invalid")
+    counters = ["tests_failed", "tests_skipped"]
+    if profile == "offline":
+        counters.extend((
+            "pytest_exit_code",
+            "routing_failed",
+            "event_permutations_failed",
+            "state_migration_failed",
+            "soak_failed",
+            "performance_failed",
+        ))
+    for key in counters:
+        value = results.get(key)
+        if type(value) is not int or value != 0:
+            errors.append(f"acceptance_{key}_failed")
+    if profile == "production":
+        for component in ("offline", "live"):
+            _check_acceptance_counts(component, results.get(component), errors)
+
+
+def _validate_promotion_evidence(
+    runtime_root: Path,
+    generation_id: str,
+    manifest: Mapping[str, Any],
+    capability_receipt_path: Path,
+    acceptance_summary_path: Path,
+) -> dict[str, Any]:
+    """Validate fresh, generation-bound evidence before changing known-good."""
+
+    errors: list[str] = []
+    if not capability_receipt_path.is_file() or capability_receipt_path.is_symlink():
+        errors.append("capability_receipt_missing_or_unsafe")
+        capability: dict[str, Any] | None = None
+    else:
+        capability = read_json(capability_receipt_path)
+        if not capability:
+            errors.append("capability_receipt_empty_or_invalid")
+    if not acceptance_summary_path.is_file() or acceptance_summary_path.is_symlink():
+        errors.append("acceptance_summary_missing_or_unsafe")
+        acceptance: dict[str, Any] | None = None
+    else:
+        acceptance = read_json(acceptance_summary_path)
+        if not acceptance:
+            errors.append("acceptance_summary_empty_or_invalid")
+
+    contract = manifest.get("contract") if isinstance(manifest.get("contract"), Mapping) else {}
+    artifacts = (
+        manifest.get("artifact_digests")
+        if isinstance(manifest.get("artifact_digests"), Mapping)
+        else {}
+    )
+    generation_dir = generation_path(runtime_root, generation_id)
+    selected_wrapper = generation_dir / "tree" / "scripts" / "qdex"
+    expected_tree = str(artifacts.get("runtime_tree") or "")
+    expected_manifest = str(manifest.get("manifest_sha256") or "")
+    expected_policy = str(contract.get("config_sha256") or manifest.get("config_digest") or "")
+    expected_contract = str(manifest.get("contract_sha256") or "")
+    runtime_config_path = generation_dir / "tree" / "config" / "qwendex" / "qwendex.json"
+    expected_acceptance_config = sha256_file(runtime_config_path) if runtime_config_path.is_file() else ""
+
+    if capability:
+        unsigned = dict(capability)
+        receipt_digest = str(unsigned.pop("receipt_digest", "") or "")
+        if not receipt_digest or receipt_digest != digest_json(unsigned):
+            errors.append("capability_receipt_digest_invalid")
+        if capability.get("schema") != "qwendex.runtime_capability_receipt.v1":
+            errors.append("capability_receipt_schema_invalid")
+        if capability.get("status") != "pass":
+            errors.append("capability_receipt_not_passing")
+        if capability.get("generation_id") != generation_id:
+            errors.append("capability_generation_mismatch")
+        _require_digest_field(capability, "runtime_generation_digest", expected_contract, errors)
+        _require_digest_field(capability, "runtime_tree_digest", expected_tree, errors)
+        _require_digest_field(capability, "manifest_digest", expected_manifest, errors)
+        _require_digest_field(capability, "policy_digest", expected_policy, errors)
+        selector_target = str(capability.get("selector_target_digest") or "")
+        if not selected_wrapper.is_file() or selected_wrapper.is_symlink():
+            errors.append("selected_wrapper_missing_or_unsafe")
+        elif selector_target != sha256_file(selected_wrapper):
+            errors.append("capability_selector_target_mismatch")
+        if not re.fullmatch(r"[0-9a-f]{64}", str(capability.get("selector_digest") or "")):
+            errors.append("capability_selector_digest_invalid")
+        checks = capability.get("checks") if isinstance(capability.get("checks"), Mapping) else {}
+        if not checks or any(value is not True for value in checks.values()):
+            errors.append("capability_checks_not_all_passing")
+        trust = capability.get("trust") if isinstance(capability.get("trust"), Mapping) else {}
+        if trust.get("structural_only") is not True:
+            errors.append("capability_structural_trust_missing")
+        if trust.get("live_process_verified") is not False or trust.get("provider_attestation_verified") is not False:
+            errors.append("capability_trust_ceiling_changed")
+        launch = capability.get("launch_contract") if isinstance(capability.get("launch_contract"), Mapping) else {}
+        expected_launch = {
+            "permission_mode": "read-only",
+            "sandbox": "read-only",
+            "worker_cap": 4,
+            "max_depth": 2,
+            "native_reservation_mode": "strict",
+            "children_can_spawn": False,
+            "argv_has_prompt": False,
+            "argv_has_plan": False,
+        }
+        if any(launch.get(key) != value for key, value in expected_launch.items()):
+            errors.append("capability_launch_contract_mismatch")
+
+    if acceptance:
+        profile = str(acceptance.get("acceptance_profile") or "")
+        if profile not in PROFILE_ACCEPTANCE_PROFILES:
+            errors.append("acceptance_profile_invalid")
+        if acceptance.get("schema_version") != f"qwendex.manager_accept_{profile}.v1":
+            errors.append("acceptance_schema_invalid")
+        if (
+            acceptance.get("result") != "pass"
+            or acceptance.get("final_status") != f"STOP_MANAGER_ACCEPT_{profile.upper()}_ACCEPTED"
+        ):
+            errors.append("acceptance_not_passing")
+        _require_digest_field(
+            acceptance,
+            "source_commit",
+            str((manifest.get("source") or {}).get("commit") or ""),
+            errors,
+        )
+        _require_digest_field(
+            acceptance,
+            "source_tree",
+            str((manifest.get("source") or {}).get("tree") or ""),
+            errors,
+        )
+        _require_digest_field(acceptance, "runtime_generation", generation_id, errors)
+        _require_digest_field(acceptance, "runtime_contract_digest", expected_contract, errors)
+        _require_digest_field(acceptance, "hook_generation", str(manifest.get("hook_generation") or ""), errors)
+        _require_digest_field(acceptance, "config_digest", expected_acceptance_config, errors)
+        _require_digest_field(acceptance, "schema_digest", str(manifest.get("schema_digest") or ""), errors)
+        _require_digest_field(
+            acceptance,
+            "patch_digest",
+            str((manifest.get("codex") or {}).get("patch_sha256") or ""),
+            errors,
+        )
+        _require_digest_field(
+            acceptance,
+            "binary_digest",
+            str((manifest.get("codex") or {}).get("binary_sha256") or ""),
+            errors,
+        )
+        if acceptance.get("privacy_status") != "pass":
+            errors.append("acceptance_privacy_not_passing")
+        privacy_result = acceptance.get("privacy_result") if isinstance(acceptance.get("privacy_result"), Mapping) else {}
+        if privacy_result.get("status") != "pass":
+            errors.append("acceptance_privacy_result_not_passing")
+        _check_acceptance_counts(profile, acceptance.get("test_results"), errors)
+
+    if errors:
+        raise RuntimeContractError(
+            "known-good promotion evidence is invalid: " + ", ".join(sorted(set(errors)))
+        )
+    return {
+        "capability_receipt_sha256": sha256_file(capability_receipt_path),
+        "capability_receipt_path": str(capability_receipt_path),
+        "acceptance_summary_sha256": sha256_file(acceptance_summary_path),
+        "acceptance_summary_path": str(acceptance_summary_path),
+        "acceptance_profile": str(acceptance.get("acceptance_profile") or ""),
+        "acceptance_run_id": str(acceptance.get("run_id") or ""),
+    }
+
+
+PROFILE_ACCEPTANCE_PROFILES = frozenset({"offline", "live", "production"})
+
+
+def promote_generation(
+    runtime_root: Path,
+    generation_id: str,
+    *,
+    capability_receipt_path: Path,
+    acceptance_summary_path: Path,
+) -> dict[str, Any]:
+    """Mark the selected generation known-good after exact evidence checks."""
+
+    with RuntimeLock(runtime_root):
+        validation = validate_generation(runtime_root, generation_id, execute_smoke=True)
+        if not validation["valid"] or validation["manifest"].get("status") != "validated":
+            raise RuntimeContractError(
+                "known-good promotion requires a validated runtime generation: "
+                + "; ".join(validation["errors"])
+            )
+        selection = read_selection(runtime_root, allow_missing=False)
+        if str(selection.get("current") or "") != generation_id:
+            raise RuntimeContractError("known-good promotion requires the generation to be currently selected")
+        evidence = _validate_promotion_evidence(
+            runtime_root,
+            generation_id,
+            validation["manifest"],
+            capability_receipt_path,
+            acceptance_summary_path,
+        )
+        if str(selection.get("known_good") or "") == generation_id:
+            update_current_symlink(runtime_root, generation_id)
+            now = utc_now()
+            promotion_receipt = {
+                "schema_version": "qwendex.runtime_known_good_promotion.v1",
+                "promoted_at": str(selection.get("updated_at") or now),
+                "revalidated_at": now,
+                "generation_id": generation_id,
+                "runtime_generation_digest": str(validation["manifest"].get("contract_sha256") or ""),
+                "runtime_tree_digest": str((validation["manifest"].get("artifact_digests") or {}).get("runtime_tree") or ""),
+                "runtime_config_bundle_digest": str((validation["manifest"].get("contract") or {}).get("config_sha256") or ""),
+                "manifest_digest": str(validation["manifest"].get("manifest_sha256") or ""),
+                "selection": selection,
+                "evidence": evidence,
+                "trust_ceiling": "structural_only; live process and provider attestation remain separate",
+            }
+            promotion_receipt_path = generation_path(runtime_root, generation_id) / "qwendex_known_good_promotion.json"
+            atomic_write_json(promotion_receipt_path, promotion_receipt, mode=0o600)
+            return {
+                "selection": selection,
+                "evidence": evidence,
+                "promotion_receipt": str(promotion_receipt_path),
+                "already_known_good": True,
+            }
+        now = utc_now()
+        history = list(selection.get("history") or [])
+        history.append(
+            {
+                "operation": "promote_known_good",
+                "from": str(selection.get("known_good") or ""),
+                "to": generation_id,
+                "at": now,
+            }
+        )
+        updated = {
+            "schema_version": SELECTION_SCHEMA,
+            "state_schema_version": RUNTIME_STATE_SCHEMA_VERSION,
+            "current": generation_id,
+            "previous": str(selection.get("previous") or ""),
+            "known_good": generation_id,
+            "updated_at": now,
+            "history": history[-100:],
+            "last_operation": {
+                "operation": "promote_known_good",
+                "from": str(selection.get("known_good") or ""),
+                "to": generation_id,
+                "at": now,
+            },
+        }
+        selection_existed = state_path(runtime_root).is_file()
+        promotion_receipt = {
+            "schema_version": "qwendex.runtime_known_good_promotion.v1",
+            "promoted_at": now,
+            "generation_id": generation_id,
+            "runtime_generation_digest": str(validation["manifest"].get("contract_sha256") or ""),
+            "runtime_tree_digest": str((validation["manifest"].get("artifact_digests") or {}).get("runtime_tree") or ""),
+            "runtime_config_bundle_digest": str((validation["manifest"].get("contract") or {}).get("config_sha256") or ""),
+            "manifest_digest": str(validation["manifest"].get("manifest_sha256") or ""),
+            "selection": updated,
+            "evidence": evidence,
+            "trust_ceiling": "structural_only; live process and provider attestation remain separate",
+        }
+        promotion_receipt_path = generation_path(runtime_root, generation_id) / "qwendex_known_good_promotion.json"
+        try:
+            write_selection(runtime_root, updated)
+            atomic_write_json(promotion_receipt_path, promotion_receipt, mode=0o600)
+        except (Exception, KeyboardInterrupt):
+            restore_selection_after_failure(runtime_root, selection, existed=selection_existed)
+            raise
+        return {
+            "selection": updated,
+            "evidence": evidence,
+            "promotion_receipt": str(promotion_receipt_path),
+            "already_known_good": False,
+        }
 
 
 def rollback_generation(runtime_root: Path) -> dict[str, Any]:
@@ -1280,6 +1594,34 @@ def command(args: argparse.Namespace) -> dict[str, Any]:
                 data={"selection": selection, "active_sessions_remain_pinned": True},
                 artifacts=[str(state_path(runtime_root))],
             )
+        if action == "promote":
+            generation_id = str(getattr(args, "generation", "") or "").strip()
+            if not generation_id:
+                generation_id = str(read_selection(runtime_root, allow_missing=False).get("current") or "")
+            if not generation_id:
+                raise RuntimeContractError("runtime promote requires a selected generation")
+            capability_raw = str(getattr(args, "capability_receipt", "") or "").strip()
+            capability_path = (
+                canonical_path(Path(capability_raw))
+                if capability_raw
+                else generation_path(runtime_root, generation_id) / "qwendex_capability_receipt.json"
+            )
+            acceptance_raw = str(getattr(args, "acceptance_summary", "") or "").strip()
+            if not acceptance_raw:
+                raise RuntimeContractError("runtime promote requires --acceptance-summary <path>")
+            promotion = promote_generation(
+                runtime_root,
+                generation_id,
+                capability_receipt_path=capability_path,
+                acceptance_summary_path=canonical_path(Path(acceptance_raw)),
+            )
+            return stable_envelope(
+                action=action,
+                status="pass",
+                summary=f"Runtime generation {generation_id} is known-good after exact capability and acceptance evidence checks.",
+                data=promotion,
+                artifacts=[str(state_path(runtime_root)), str(promotion.get("promotion_receipt") or "")],
+            )
         if action == "rollback":
             selection = rollback_generation(runtime_root)
             return stable_envelope(
@@ -1312,8 +1654,11 @@ def command(args: argparse.Namespace) -> dict[str, Any]:
 
 def parser() -> argparse.ArgumentParser:
     cli = argparse.ArgumentParser(description="Qwendex immutable runtime generation recovery")
-    cli.add_argument("action", choices=["status", "generations", "build", "activate", "rollback", "prune"], nargs="?", default="status")
+    cli.add_argument("action", choices=["status", "generations", "build", "activate", "promote", "rollback", "prune"], nargs="?", default="status")
     cli.add_argument("--candidate", default="")
+    cli.add_argument("--generation", default="")
+    cli.add_argument("--capability-receipt", default="")
+    cli.add_argument("--acceptance-summary", default="")
     cli.add_argument("--source-root", default="")
     cli.add_argument("--runtime-root", default="")
     cli.add_argument("--codex-bin", default="")

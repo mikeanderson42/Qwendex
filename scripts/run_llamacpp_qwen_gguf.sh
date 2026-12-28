@@ -23,6 +23,7 @@ HOST="${LLAMACPP_HOST:-127.0.0.1}"
 PORT="${LLAMACPP_PORT:-5000}"
 MODEL_ALIAS="${LLAMACPP_MODEL_ALIAS:-qwen-local}"
 MODEL_PATH="$(windows_to_wsl_path "${LLAMACPP_MODEL_PATH:-$HOME/models/qwen-coder/example-model.gguf}")"
+MMPROJ_PATH="$(windows_to_wsl_path "${LLAMACPP_MMPROJ_PATH:-}")"
 CHAT_TEMPLATE="$(windows_to_wsl_path "${LLAMACPP_CHAT_TEMPLATE:-$QWENDEX_ROOT/config/local_llm_stack/qwen3_codex_tool_plain.jinja}")"
 CTX_SIZE="${LLAMACPP_CTX_SIZE:-32768}"
 BATCH_SIZE="${LLAMACPP_BATCH_SIZE:-4096}"
@@ -65,6 +66,11 @@ if [[ ! -f "$MODEL_PATH" ]]; then
   exit 1
 fi
 
+if [[ -n "$MMPROJ_PATH" && ! -f "$MMPROJ_PATH" ]]; then
+  echo "Missing llama.cpp multimodal projector: $MMPROJ_PATH" >&2
+  exit 1
+fi
+
 if [[ "$USE_CHAT_TEMPLATE" == "1" && ! -f "$CHAT_TEMPLATE" ]]; then
   echo "Missing llama.cpp chat template: $CHAT_TEMPLATE" >&2
   exit 1
@@ -103,6 +109,10 @@ cmd=(
   -fit off
 )
 
+if [[ -n "$MMPROJ_PATH" ]]; then
+  cmd+=(--mmproj "$MMPROJ_PATH")
+fi
+
 if [[ "$USE_CHAT_TEMPLATE" == "1" ]]; then
   cmd+=(--chat-template-file "$CHAT_TEMPLATE")
 else
@@ -134,6 +144,7 @@ fi
 echo "Starting llama.cpp GGUF OpenAI API."
 echo "Server: $SERVER"
 echo "Model: $MODEL_PATH"
+[[ -n "$MMPROJ_PATH" ]] && echo "Multimodal projector: $MMPROJ_PATH"
 echo "Alias: $MODEL_ALIAS"
 echo "Context: $CTX_SIZE"
 echo "KV cache: $CACHE_TYPE_K / $CACHE_TYPE_V"

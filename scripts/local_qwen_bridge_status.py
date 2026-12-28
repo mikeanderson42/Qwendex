@@ -47,12 +47,18 @@ def build_status_payload(
     reasoning_budget_low: int = 1024,
     reasoning_budget_medium: int = 2048,
     reasoning_budget_xhigh: int = 4096,
+    reasoning_budget_einstein: int = 6144,
+    reasoning_budget_spoon: int = 6144,
     reasoning_output_reserve_tokens: int = 1024,
+    reasoning_budget_high: int | None = None,
 ) -> dict[str, Any]:
     budgets = {
         "low": max(1, int(reasoning_budget_low)),
         "medium": max(1, int(reasoning_budget_medium)),
+        **({"high": max(1, int(reasoning_budget_high))} if reasoning_budget_high is not None else {}),
         "xhigh": max(1, int(reasoning_budget_xhigh)),
+        "einstein": max(1, int(reasoning_budget_einstein)),
+        "spoon": max(1, int(reasoning_budget_spoon)),
     }
     default_budget = budgets.get(
         str(reasoning_default_effort).strip().lower(), budgets["medium"]
@@ -80,6 +86,20 @@ def build_status_payload(
         "disable_thinking_for_tools": bool(disable_thinking_for_tools),
         "reasoning_default_effort": reasoning_default_effort,
         "reasoning_budgets": budgets,
+        "supported_reasoning_efforts": [
+            "low",
+            "medium",
+            *(["high"] if "high" in budgets else []),
+            "xhigh",
+            "einstein",
+            "spoon",
+            "ilow",
+            "imedium",
+            "ixhigh",
+            "ieinstein",
+            "ispoon",
+            "none",
+        ],
         "reasoning_output_reserve_tokens": max(
             0, int(reasoning_output_reserve_tokens)
         ),

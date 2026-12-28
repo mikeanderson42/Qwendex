@@ -1,3 +1,21 @@
+# v0.6.14
+
+Qwendex 0.6.14 targets Codex `0.180.0` and its matching code-mode host.
+
+- Connect Codex to local Chat Completions servers that support native
+  function calls. The bridge translates the declared patch tool, pairs
+  concurrent replies by call ID and keeps verification after edits available.
+- Keep the worker settings on Codex 0.180.0 and respect explicit single-agent
+  local runs. Use distinct reasoning budgets for Medium, High and XHigh.
+- Manage configured tmux, systemd user and Docker services in LLMStack.
+  Interrupted service commands now report failure.
+- Protect the previous rollback target when acceptance evidence is incomplete
+  or writing the promotion receipt fails.
+
+See [local model setup and measured results](public/qwendex/local-models.md).
+The release contains source code. Model weights and local configuration
+stay with the operator.
+
 # v0.6.13
 
 Qwendex 0.6.13 targets Codex `0.179.0` and its matching code-mode host.

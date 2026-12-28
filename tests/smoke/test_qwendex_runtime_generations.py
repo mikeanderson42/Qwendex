@@ -7,6 +7,7 @@ import os
 import shutil
 import sqlite3
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -81,7 +82,7 @@ def write_pinned_codex_fixture(dev_root: Path) -> tuple[Path, Path]:
     codex.write_text(
         "#!/usr/bin/env bash\n"
         "if [[ \"${1:-}\" == \"--version\" ]]; then\n"
-        "  printf 'codex-cli 0.179.0\\n'\n"
+        "  printf 'codex-cli 0.180.0\\n'\n"
         "  exit 0\n"
         "fi\n"
         "exit 0\n",
@@ -95,10 +96,10 @@ def write_pinned_codex_fixture(dev_root: Path) -> tuple[Path, Path]:
         "schema_version": "qwendex.dev.codex_build.v1",
         "status": "pass",
         "source_head": "1" * 40,
-        "source_ref": "rust-v0.179.0",
+        "source_ref": "rust-v0.180.0",
         "source_patch_sha256": "2" * 64,
         "binary_sha256": sha256_file(codex),
-        "binary_version": "codex-cli 0.179.0",
+        "binary_version": "codex-cli 0.180.0",
         "code_mode_host": {"binary_sha256": sha256_file(host)},
     }
     receipt_path = dev_root / ".qwendex-dev" / "results" / "meta" / "codex_build.json"
@@ -121,6 +122,154 @@ def build_candidate(source: Path, runtime_root: Path, codex: Path, host: Path) -
         codex_bin=codex,
         code_mode_host=host,
     )
+
+
+def promotion_evidence(generation: dict, runtime_root: Path, tmp_path: Path) -> tuple[Path, Path]:
+    generation_id = generation["generation_id"]
+    generation_dir = runtime_root / "generations" / generation_id
+    manifest = json.loads((generation_dir / "generation.json").read_text(encoding="utf-8"))
+    capability = {
+        "schema": "qwendex.runtime_capability_receipt.v1",
+        "status": "pass",
+        "generation_id": generation_id,
+        "runtime_generation_digest": manifest["contract_sha256"],
+        "runtime_tree_digest": manifest["artifact_digests"]["runtime_tree"],
+        "manifest_digest": manifest["manifest_sha256"],
+        "policy_digest": manifest["config_digest"],
+        "selector_digest": "1" * 64,
+        "selector_target_digest": sha256_file(generation_dir / "tree" / "scripts" / "qdex"),
+        "checks": {"manager_preflight_pass": True},
+        "trust": {
+            "structural_only": True,
+            "live_process_verified": False,
+            "provider_attestation_verified": False,
+        },
+        "launch_contract": {
+            "permission_mode": "read-only",
+            "sandbox": "read-only",
+            "worker_cap": 4,
+            "max_depth": 2,
+            "native_reservation_mode": "strict",
+            "children_can_spawn": False,
+            "argv_has_prompt": False,
+            "argv_has_plan": False,
+        },
+    }
+    capability["receipt_digest"] = RUNTIME.digest_json(capability)
+    capability_path = tmp_path / "qwendex_capability_receipt.json"
+    capability_path.write_text(json.dumps(capability, sort_keys=True) + "\n", encoding="utf-8")
+    acceptance = {
+        "schema_version": "qwendex.manager_accept_offline.v1",
+        "acceptance_profile": "offline",
+        "result": "pass",
+        "final_status": "STOP_MANAGER_ACCEPT_OFFLINE_ACCEPTED",
+        "run_id": "promotion-fixture",
+        "source_commit": manifest["source"]["commit"],
+        "source_tree": manifest["source"]["tree"],
+        "runtime_generation": generation_id,
+        "runtime_contract_digest": manifest["contract_sha256"],
+        "hook_generation": manifest["hook_generation"],
+        "config_digest": sha256_file(generation_dir / "tree" / "config" / "qwendex" / "qwendex.json"),
+        "schema_digest": manifest["schema_digest"],
+        "patch_digest": manifest["codex"]["patch_sha256"],
+        "binary_digest": manifest["codex"]["binary_sha256"],
+        "privacy_status": "pass",
+        "privacy_result": {"status": "pass"},
+        "test_results": {
+            "pytest_exit_code": 0,
+            "tests_collected": 5,
+            "tests_passed": 5,
+            "tests_skipped": 0,
+            "tests_failed": 0,
+            "routing_failed": 0,
+            "event_permutations_failed": 0,
+            "state_migration_failed": 0,
+            "soak_failed": 0,
+            "performance_failed": 0,
+        },
+    }
+    acceptance_path = tmp_path / "manager_accept_offline_summary.json"
+    acceptance_path.write_text(json.dumps(acceptance, sort_keys=True) + "\n", encoding="utf-8")
+    return capability_path, acceptance_path
+
+
+def test_known_good_promotion_requires_generation_bound_evidence(tmp_path, monkeypatch):
+    source = tmp_path / "candidate"
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    copy_candidate_source(source)
+    codex, host = write_pinned_codex_fixture(source)
+    runtime_root = source / ".qwendex-dev" / "runtime"
+    first = build_candidate(source, runtime_root, codex, host)
+    RUNTIME.activate_generation(runtime_root, first["generation_id"])
+    (source / "README.md").write_text(
+        (source / "README.md").read_text(encoding="utf-8") + "\nPromotion fixture.\n",
+        encoding="utf-8",
+    )
+    generation = build_candidate(source, runtime_root, codex, host)
+    generation_id = generation["generation_id"]
+    RUNTIME.activate_generation(runtime_root, generation_id)
+    capability_path, acceptance_path = promotion_evidence(generation, runtime_root, tmp_path)
+
+    invalid_acceptance = json.loads(acceptance_path.read_text(encoding="utf-8"))
+    invalid_acceptance["runtime_generation"] = "rtg-11111111111111111111"
+    acceptance_path.write_text(json.dumps(invalid_acceptance, sort_keys=True) + "\n", encoding="utf-8")
+    with pytest.raises(RUNTIME.RuntimeContractError, match="runtime_generation_mismatch"):
+        RUNTIME.promote_generation(
+            runtime_root,
+            generation_id,
+            capability_receipt_path=capability_path,
+            acceptance_summary_path=acceptance_path,
+        )
+    assert RUNTIME.read_selection(runtime_root)["known_good"] != generation_id
+
+    def promote():
+        return RUNTIME.promote_generation(
+            runtime_root,
+            generation_id,
+            capability_receipt_path=capability_path,
+            acceptance_summary_path=acceptance_path,
+        )
+
+    _, acceptance_path = promotion_evidence(generation, runtime_root, tmp_path)
+    valid = json.loads(acceptance_path.read_text(encoding="utf-8"))
+    counts = valid["test_results"]
+    original = RUNTIME.read_selection(runtime_root)
+    for overrides in (
+        {"test_results": {}},
+        {"test_results": {**counts, "tests_failed": False}},
+        {"test_results": {**counts, "tests_passed": 0}},
+        {"test_results": {**counts, "routing_failed": "0"}},
+        {"test_results": {key: value for key, value in counts.items() if key != "soak_failed"}},
+        {"schema_version": "qwendex.manager_accept_live.v1"},
+        {"final_status": "STOP_MANAGER_ACCEPT_LIVE_ACCEPTED"},
+    ):
+        acceptance_path.write_text(json.dumps({**valid, **overrides}), encoding="utf-8")
+        with pytest.raises(RUNTIME.RuntimeContractError, match="acceptance_"):
+            promote()
+        assert RUNTIME.read_selection(runtime_root) == original
+
+    acceptance_path.write_text(json.dumps(valid), encoding="utf-8")
+    write = RUNTIME.atomic_write_json
+
+    def fail_receipt(path, *args, **kwargs):
+        if path.name == "qwendex_known_good_promotion.json":
+            raise OSError("receipt write failed")
+        write(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(RUNTIME, "atomic_write_json", fail_receipt)
+        with pytest.raises(OSError, match="receipt write failed"):
+            promote()
+    assert RUNTIME.read_selection(runtime_root) == original
+    promoted = promote()
+    assert promoted["selection"]["current"] == generation_id
+    assert promoted["selection"]["known_good"] == generation_id
+    assert promoted["selection"]["previous"] == first["generation_id"]
+    promotion_receipt = Path(promoted["promotion_receipt"])
+    assert promotion_receipt.is_file()
+    assert json.loads(promotion_receipt.read_text(encoding="utf-8"))["generation_id"] == generation_id
 
 
 def test_runtime_generations_are_immutable_atomic_and_recoverable(tmp_path, monkeypatch):
@@ -490,6 +639,126 @@ def test_qdex_top_level_rejects_tampered_non_wrapper_tree_file(tmp_path, monkeyp
 
     assert result.returncode == 127
     assert "selected generation source size drifted: scripts/qwendex_cli.py" in result.stderr
+
+
+def test_runtime_seals_only_its_own_hook_cache(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    source = tmp_path / "candidate"
+    copy_candidate_source(source)
+    codex, host = write_pinned_codex_fixture(source)
+    runtime_root = source / ".qwendex-dev" / "runtime"
+    # The source tree may already contain caches produced by another Python.
+    other = source / "scripts" / "__pycache__" / "other.pyc"
+    other.parent.mkdir()
+    other.write_bytes(b"unused")
+    run("git", "add", "-f", "scripts/__pycache__/other.pyc", cwd=source)
+    first = build_candidate(source, runtime_root, codex, host)
+    tree = Path(first["runtime_env"]["QWENDEX_RUNTIME_TREE"])
+    entries = [r for r in first["tree_manifest"] if r["path"].endswith(".pyc")]
+    assert len(entries) == 1
+    cache = tree / "scripts/__pycache__/qwendex_cli.hook.pyc"
+    assert entries[0]["path"] == str(cache.relative_to(tree))
+    assert entries[0]["sha256"] == sha256_file(cache)
+    assert list(tree.rglob("*.pyc")) == [cache]
+    assert cache.read_bytes()[:8] == importlib.util.MAGIC_NUMBER + b"\x03\x00\x00\x00"
+    assert bytes(str(tmp_path), "utf-8") not in cache.read_bytes()
+    assert not cache.stat().st_mode & 0o222
+    assert build_candidate(source, runtime_root, codex, host)["generation_id"] == first["generation_id"]
+    RUNTIME.activate_generation(runtime_root, first["generation_id"])
+    cache.chmod(0o644)
+    cache.write_bytes(cache.read_bytes() + b"changed")
+    assert not RUNTIME.validate_generation(runtime_root, first["generation_id"], execute_smoke=False)["valid"]
+    result = subprocess.run(
+        [str(ROOT / "scripts" / "qdex")], cwd=source, env={**os.environ, "QWENDEX_DEV_ROOT": str(source)},
+        text=True, capture_output=True, check=False, timeout=30,
+    )
+    assert result.returncode == 127
+    assert "selected generation source size drifted: scripts/__pycache__/qwendex_cli.hook.pyc" in result.stderr
+
+
+def test_runtime_hook_cache_matches_cli_and_recovery_builds(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    source = tmp_path / "candidate"
+    copy_candidate_source(source)
+    codex, host = write_pinned_codex_fixture(source)
+    runtime_root = source / ".qwendex-dev" / "runtime"
+    command = [
+        "build", "--source-root", str(source), "--runtime-root", str(runtime_root),
+        "--codex-bin", str(codex), "--code-mode-host", str(host), "--json",
+    ]
+    env = {
+        "HOME": str(home), "QWENDEX_DEV_ROOT": str(source), "QWENDEX_ROOT": str(source),
+        "PATH": str(Path(sys.executable).parent) + os.pathsep + os.environ["PATH"],
+        "PYTHONDONTWRITEBYTECODE": "1",
+    }
+
+    def build(prefix):
+        result = subprocess.run(
+            [*prefix, *command], cwd=home, env=env, text=True, capture_output=True, timeout=30,
+        )
+        assert result.returncode == 0, result.stderr or result.stdout
+        return json.loads(result.stdout)["data"]["runtime_generation"]
+
+    cli = build([str(source / "scripts/qwendex"), "runtime"])
+    recovery = build([sys.executable, str(source / "scripts/qwendex_runtime.py")])
+    assert cli["generation_id"] == recovery["generation_id"]
+    assert cli["tree_manifest"] == recovery["tree_manifest"]
+
+
+def test_generation_hook_cache_uses_exact_source_and_matches_direct_hook(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    source = tmp_path / "candidate"
+    copy_candidate_source(source)
+    codex, host = write_pinned_codex_fixture(source)
+    generation = build_candidate(source, source / ".qwendex-dev/runtime", codex, host)
+    tree = Path(generation["runtime_env"]["QWENDEX_RUNTIME_TREE"])
+    scripts = tree / "scripts"
+    cache = scripts / "__pycache__/qwendex_cli.hook.pyc"
+    env = {
+        **generation["runtime_env"], "HOME": str(home),
+        "PATH": str(Path(sys.executable).parent) + os.pathsep + os.environ["PATH"],
+        "QWENDEX_MANAGER_MODE": "manager", "QWENDEX_AGENT_USE": "Manager",
+        "PYTHONDONTWRITEBYTECODE": "1", "PYTHONVERBOSE": "1",
+    }
+    (home / "qwendex_cli.py").write_text("raise AssertionError('wrong CLI')\n", encoding="utf-8")
+
+    def invoke(command, name, extra):
+        event = {"session_id": "sample", "turn_id": "a", "cwd": str(home), "tool_name": "exec_command", **extra}
+        return subprocess.run(
+            [*command, "agent", "hook", name, "--codex-hook-output"],
+            cwd=home, env=env, text=True, input=json.dumps(event), capture_output=True, check=True, timeout=15,
+        )
+
+    for name, event in (
+        ("PreToolUse", {"tool_input": {"cmd": "pwd"}}),
+        ("PostToolUse", {"tool_use_id": "call-1"}),
+        ("PreToolUse", {"agent_id": "incomplete"}),
+    ):
+        baseline = invoke([sys.executable, str(scripts / "qwendex_cli.py")], name, event)
+        result = invoke([str(scripts / "qwendex")], name, event)
+        assert result.stdout == baseline.stdout
+        assert any("code object from" in v and "qwendex_cli." in v and ".pyc" in v for v in result.stderr.splitlines())
+        assert bool(json.loads(result.stdout)) == bool(event.get("agent_id"))
+    original = cache.read_bytes()
+    cache.chmod(0o644)
+    for damaged in (b"not bytecode", original[:16], original[:16] + b"?"):
+        cache.write_bytes(damaged)
+        assert invoke([str(scripts / "qwendex")], name, event).stdout == baseline.stdout
+        assert cache.read_bytes() == damaged
+    # Exercise source-hash invalidation in the loader independently of the
+    # normal launch boundary, which would already reject a changed tree.
+    cache.write_bytes(original)
+    cli = scripts / "qwendex_cli.py"
+    cli.chmod(0o644)
+    cli.write_text("def main():\n    print('fresh source')\n    return 0\n", encoding="utf-8")
+    assert invoke([str(scripts / "qwendex")], name, event).stdout == "fresh source\n"
+    assert cache.read_bytes() == original
 
 
 def test_activation_preserves_an_older_valid_rollback_when_current_is_invalid(
