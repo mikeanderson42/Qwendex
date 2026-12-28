@@ -185,6 +185,33 @@ def command_config(command: list[str]) -> dict[str, object]:
 
 
 @pytest.mark.parametrize(
+    ("args", "single"),
+    [
+        (["exec", "-", "--no-subagents", "--oss", "--local-provider", "lmstudio"], True),
+        (["-m", "local", "e", "--oss", "--no-subagents", "--", "task"], True),
+        (["--oss", "exec", "--subagents", "--no-subagents", "task"], True),
+        (["exec", "--oss", "--no-subagents", "--subagents", "task"], False),
+        (["exec", "--oss", "--", "--no-subagents"], False),
+        (["exec", "--no-subagents", "--", "--oss"], False),
+        (["exec", "--no-subagents", "task"], False),
+        (["exec", "--oss", "Explain --no-subagents"], False),
+        (["exec", "--oss", "task"], False),
+    ],
+)
+def test_local_exec_honors_explicit_single_agent_selection(tmp_path, args, single):
+    repo, env, _, _ = qdex_fixture(tmp_path, agent_use="Manager", policy={"mode": "manager", "max_threads": 4})
+    env["QWENDEX_LOCAL_SINGLE_AGENT"] = "1"
+    command = qdex_dry_run(repo, env, *args)["command"]
+    settings = command_config(command)
+    assert settings["features.multi_agent_v2.enabled"] is (not single)
+    assert any(key.endswith("usage_hint_text") for key in settings) is (not single)
+    assert ("features.multi_agent_v2.multi_agent_mode_hint_text" in settings) is (not single)
+    assert settings["features.memories"] is False
+    if "--" in args:
+        assert command[command.index("--"):] == args[args.index("--"):]
+
+
+@pytest.mark.parametrize(
     (
         "agent_use",
         "policy",
