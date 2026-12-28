@@ -98,6 +98,9 @@ def test_bridge_status_payload_is_constructed_from_policy_module():
     assert payload["status"] == "ok"
     assert payload["version"] == "test-version"
     assert payload["context_limit_tokens"] == 65536
+    assert payload["reasoning_budgets"]["einstein"] == 6144
+    assert payload["reasoning_budgets"]["spoon"] == 6144
+    assert payload["supported_reasoning_efforts"][-1] == "none"
     assert payload["effective_thinking_budget"] == 0
     assert payload["runtime_guard_version"] == "local-qwen-runtime-guard-v1"
     assert payload["guard_thresholds"]["turn_tool_call_cap"] == 17

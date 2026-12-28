@@ -101,9 +101,11 @@ def contaminated(text: str) -> bool:
     return any(marker in lower for marker in markers)
 
 
-def nvidia_snapshot() -> dict[str, Any]:
+def nvidia_snapshot(gpu_index: int) -> dict[str, Any]:
     command = [
         "nvidia-smi",
+        "--id",
+        str(gpu_index),
         "--query-gpu=name,memory.total,memory.used,memory.free,utilization.gpu",
         "--format=csv,noheader,nounits",
     ]
@@ -444,8 +446,11 @@ def main() -> int:
     parser.add_argument("--min-task-max-tokens", type=int, default=0)
     parser.add_argument("--chat-template-enable-thinking", choices=["default", "true", "false"], default="default")
     parser.add_argument("--thinking-budget-tokens", type=int)
+    parser.add_argument("--gpu-index", type=int, default=0)
     parser.add_argument("--timeout", type=int, default=240)
     args = parser.parse_args()
+    if args.gpu_index < 0:
+        parser.error("--gpu-index must be non-negative")
 
     tasks = build_tasks()
     started = time.time()
@@ -469,13 +474,14 @@ def main() -> int:
             "chat_template_enable_thinking": args.chat_template_enable_thinking,
             "thinking_budget_tokens": args.thinking_budget_tokens,
         },
+        "gpu_index": args.gpu_index,
         "benchmark_type": "standardized-style local suite: instruction, math, knowledge, structured JSON, long-context recall, coding, reasoning",
-        "gpu_before": nvidia_snapshot(),
+        "gpu_before": nvidia_snapshot(args.gpu_index),
         "tasks": [],
     }
     for task in tasks:
         result["tasks"].append(run_task(args, task))
-    result["gpu_after"] = nvidia_snapshot()
+    result["gpu_after"] = nvidia_snapshot(args.gpu_index)
     result["elapsed_s"] = time.time() - started
     result["score"] = sum(1 for task in result["tasks"] if task.get("passed"))
     result["max_score"] = len(result["tasks"])

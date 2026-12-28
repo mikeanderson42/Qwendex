@@ -160,7 +160,38 @@ def test_bridge_adapts_thinking_to_short_and_tool_requests() -> None:
     assert long["chat_template_kwargs"]["enable_thinking"] is True
 
 
-def test_bridge_maps_qwen_reasoning_modes_to_bounded_budgets() -> None:
+def test_distinct_high_budget_is_opt_in(monkeypatch) -> None:
+    server = importlib.import_module("scripts.local_qwen_bridge.server")
+    handler = server.ProxyHandler
+    for name, value in {
+        "enable_thinking": True, "disable_thinking_for_tools": False, "max_output_tokens": 8192,
+        "thinking_min_output_tokens": 0, "reasoning_default_effort": "high",
+        "reasoning_budget_medium": 512, "reasoning_budget_xhigh": 3072, "tool_reasoning_effort": "xhigh",
+    }.items():
+        monkeypatch.setattr(handler, name, value)
+    payload = {"model": "local", "input": "Check.", "tools": [{"type": "function", "name": "check"}]}
+
+    def effort(**kwargs):
+        chat = server.responses_payload_to_tabby_chat({**payload, **kwargs})
+        assert chat["template_vars"]["thinking_budget"] == chat["thinking_budget_tokens"]
+        return chat["chat_template_kwargs"]["reasoning_effort"], chat["thinking_budget_tokens"]
+
+    monkeypatch.setattr(handler, "reasoning_budget_high", None)
+    assert effort(reasoning={"effort": "high"}) == ("xhigh", 3072)
+    assert server.normalize_qwen_reasoning_effort(None, default="high") == "xhigh"
+    monkeypatch.setattr(handler, "reasoning_budget_high", 1536)
+    assert effort(reasoning={"effort": "high"}) == ("high", 1536)
+    assert effort(reasoning_effort="high") == ("high", 1536)
+    assert effort(reasoning_effort="medium") == ("medium", 512)
+    assert effort(reasoning_effort="xhigh") == effort() == ("xhigh", 3072)
+    monkeypatch.setattr(handler, "tool_reasoning_effort", "")
+    assert effort() == ("high", 1536)
+    monkeypatch.setattr(handler, "max_output_tokens", 1024)
+    monkeypatch.setattr(handler, "reasoning_output_reserve_tokens", 256)
+    assert effort() == ("high", 768)
+
+
+def test_bridge_maps_qwen_reasoning_and_instruct_modes_to_bounded_budgets() -> None:
     server = importlib.import_module("scripts.local_qwen_bridge.server")
     handler = server.ProxyHandler
     previous = (
@@ -173,6 +204,8 @@ def test_bridge_maps_qwen_reasoning_modes_to_bounded_budgets() -> None:
         handler.reasoning_budget_low,
         handler.reasoning_budget_medium,
         handler.reasoning_budget_xhigh,
+        handler.reasoning_budget_einstein,
+        handler.reasoning_budget_spoon,
         handler.reasoning_output_reserve_tokens,
     )
     try:
@@ -180,11 +213,13 @@ def test_bridge_maps_qwen_reasoning_modes_to_bounded_budgets() -> None:
         handler.preserve_thinking = False
         handler.thinking_min_output_tokens = 768
         handler.disable_thinking_for_tools = True
-        handler.max_output_tokens = 5120
+        handler.max_output_tokens = 8192
         handler.reasoning_default_effort = "medium"
         handler.reasoning_budget_low = 1024
         handler.reasoning_budget_medium = 2048
         handler.reasoning_budget_xhigh = 4096
+        handler.reasoning_budget_einstein = 6144
+        handler.reasoning_budget_spoon = 6144
         handler.reasoning_output_reserve_tokens = 1024
 
         low = server.responses_payload_to_tabby_chat(
@@ -211,6 +246,33 @@ def test_bridge_maps_qwen_reasoning_modes_to_bounded_budgets() -> None:
                 "max_output_tokens": 1024,
             }
         )
+        einstein = server.responses_payload_to_tabby_chat(
+            {
+                "model": "qwen-local",
+                "input": "Compare the alternatives carefully.",
+                "reasoning_effort": "einstein",
+                "max_output_tokens": 1024,
+            }
+        )
+        spoon = server.responses_payload_to_tabby_chat(
+            {
+                "model": "qwen-local",
+                "input": "Research the alternatives carefully.",
+                "reasoning": {"effort": "spoon"},
+                "max_output_tokens": 1024,
+            }
+        )
+        instruct = {
+            mode: server.responses_payload_to_tabby_chat(
+                {
+                    "model": "qwen-local",
+                    "input": "Reply without a reasoning trace.",
+                    "reasoning_effort": mode,
+                    "max_output_tokens": 1024,
+                }
+            )
+            for mode in ("ilow", "imedium", "ixhigh", "ieinstein", "ispoon")
+        }
         disabled = server.responses_payload_to_tabby_chat(
             {
                 "model": "qwen-local",
@@ -230,6 +292,8 @@ def test_bridge_maps_qwen_reasoning_modes_to_bounded_budgets() -> None:
             handler.reasoning_budget_low,
             handler.reasoning_budget_medium,
             handler.reasoning_budget_xhigh,
+            handler.reasoning_budget_einstein,
+            handler.reasoning_budget_spoon,
             handler.reasoning_output_reserve_tokens,
         ) = previous
 
@@ -242,6 +306,24 @@ def test_bridge_maps_qwen_reasoning_modes_to_bounded_budgets() -> None:
     assert xhigh["thinking_budget_tokens"] == 4096
     assert xhigh["max_tokens"] == 5120
     assert xhigh["chat_template_kwargs"]["reasoning_effort"] == "xhigh"
+    assert einstein["thinking_budget_tokens"] == 6144
+    assert einstein["max_tokens"] == 7168
+    assert einstein["chat_template_kwargs"]["reasoning_effort"] == "einstein"
+    assert spoon["thinking_budget_tokens"] == 6144
+    assert spoon["max_tokens"] == 7168
+    assert spoon["chat_template_kwargs"]["reasoning_effort"] == "spoon"
+    for mode, base_effort in {
+        "ilow": "low",
+        "imedium": "medium",
+        "ixhigh": "xhigh",
+        "ieinstein": "einstein",
+        "ispoon": "spoon",
+    }.items():
+        assert instruct[mode]["chat_template_kwargs"]["enable_thinking"] is False
+        assert instruct[mode]["chat_template_kwargs"]["reasoning_effort"] == base_effort
+        assert "thinking_budget_tokens" not in instruct[mode]
+        assert instruct[mode]["template_vars"]["thinking_budget"] == 0
+        assert instruct[mode]["max_tokens"] == 1024
     assert disabled["chat_template_kwargs"]["enable_thinking"] is False
     assert "thinking_budget_tokens" not in disabled
     assert "reasoning_effort" not in disabled["chat_template_kwargs"]
@@ -888,10 +970,15 @@ def test_synthetic_registry_and_status_modules_are_discoverable() -> None:
     assert payload["status"] == "ok"
     assert payload["bridge_package_version"] == "local-qwen-bridge-v2"
     assert payload["synthetic_response_handlers"] == synthetic.handler_names()
+    assert {"einstein", "spoon"} <= set(payload["reasoning_budgets"])
+    assert {"ieinstein", "ispoon"} <= set(payload["supported_reasoning_efforts"])
+    assert "high" not in payload["reasoning_budgets"]
+    assert "high" not in payload["supported_reasoning_efforts"]
 
 
-def test_bridge_exposes_canonical_status_and_legacy_alias() -> None:
+def test_bridge_exposes_canonical_status_and_legacy_alias(monkeypatch) -> None:
     server = importlib.import_module("scripts.local_qwen_bridge.server")
+    monkeypatch.setattr(server.ProxyHandler, "reasoning_budget_high", 1536)
     old_target = server.ProxyHandler.target_base
     old_log = server.ProxyHandler.log_path
     server.ProxyHandler.target_base = "http://127.0.0.1:4000"
@@ -915,6 +1002,8 @@ def test_bridge_exposes_canonical_status_and_legacy_alias() -> None:
     assert payloads[0]["version"] == server.BRIDGE_VERSION
     assert payloads[0]["schema_version"] == "qwendex.responses_bridge.status.v1"
     assert payloads[0]["status"] == "ok"
+    assert payloads[0]["reasoning_budgets"]["high"] == 1536
+    assert "high" in payloads[0]["supported_reasoning_efforts"]
     assert payloads[1] == payloads[0]
 
 
@@ -1014,6 +1103,16 @@ def test_bridge_launcher_has_no_hidden_system_prompt_dependency(
     assert "--system-prompt-file" not in args
     assert "--target-base" in args
     assert args[args.index("--target-base") + 1] == "http://127.0.0.1:4000"
+    env.update(CODEX_TEXTGEN_REASONING_BUDGET_HIGH="1536", CODEX_TEXTGEN_REASONING_DEFAULT_EFFORT="high")
+    launcher = [str(ROOT / "scripts/run_codex_textgen_bridge.sh")]
+    enabled = subprocess.run(launcher, cwd=ROOT, env=env, text=True, capture_output=True, timeout=10, check=False)
+    assert enabled.returncode == 0, enabled.stderr
+    args = capture.read_text(encoding="utf-8").splitlines()
+    assert args[args.index("--reasoning-budget-high") + 1] == "1536"
+    assert args[args.index("--reasoning-default-effort") + 1] == "high"
+    env["CODEX_TEXTGEN_REASONING_BUDGET_HIGH"] = "0"
+    invalid = subprocess.run(launcher, cwd=ROOT, env=env, text=True, capture_output=True, timeout=10, check=False)
+    assert invalid.returncode == 2 and "CODEX_TEXTGEN_REASONING_BUDGET_HIGH" in invalid.stderr
 
 
 @pytest.mark.parametrize("directive", ["", 'Kaveman enabled. Keep "quotes", $literal, and requested detail.\nSecond line.'])
@@ -1107,6 +1206,7 @@ def test_local_launcher_binds_codex_to_the_verified_bridge_origin(
     assert result.returncode == 0, result.stderr
     captured = capture.read_text(encoding="utf-8").splitlines()
     assert captured[0] == f"http://127.0.0.1:{bridge.server_port}/v1"
+    assert "--no-subagents" in captured
     assert "--local-provider" in captured
     assert captured[captured.index("--local-provider") + 1] == "lmstudio"
     assert "-C" in captured

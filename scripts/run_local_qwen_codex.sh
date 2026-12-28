@@ -189,7 +189,7 @@ Environment overrides:
   LOCAL_QWEN_CHECK_MCP_BINS default: 1; set 0 only for isolated bridge/model probes
   LOCAL_QWEN_MCP_BIN_ROOT default: ~/.codex/mcp-servers/node_modules/.bin
   LOCAL_QWEN_LOCAL_HARNESS_MCP default: scripts/artifact_queue_mcp.py in this repo
-  --minimal             exec only: ignore user config/MCP for tiny packet checks
+  --minimal             exec only: single agent without user config or MCP
   --sandbox MODE        Codex sandbox mode: workspace-write or read-only
   --ephemeral           exec only: do not persist the Codex session
   --json                exec only: emit Codex JSON event stream
@@ -576,7 +576,7 @@ run_codex() {
     local exec_args=()
     local timeout_prefix=()
     if [[ "$CODEX_EXEC_MINIMAL" == "1" ]]; then
-      exec_args+=(--ignore-user-config -c 'mcp_servers={}')
+      exec_args+=(--ignore-user-config --no-subagents -c 'features.multi_agent_v2.enabled=false' -c 'mcp_servers={}')
     fi
     exec_args+=(--sandbox "$LOCAL_QWEN_CODEX_SANDBOX_MODE")
     if [[ -n "$CODEX_DEVELOPER_INSTRUCTIONS" ]]; then
