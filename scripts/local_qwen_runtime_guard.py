@@ -170,6 +170,7 @@ class GuardConfig:
     run_max_wall_time_seconds: int = -1
     run_max_tool_calls: int = -1
     track_repeated_reads: bool = False
+    read_only_mcp_alias: str = ""
 
     def __post_init__(self) -> None:
         profile = self.profile.strip().lower() or "balanced"
@@ -622,6 +623,13 @@ class RuntimeGuard:
                 )
         return GuardDecision.allow()
 
+    def _is_read(self, record: ToolRecord) -> bool:
+        return record_is_read_like(record) or (
+            self.config.track_repeated_reads
+            and bool(self.config.read_only_mcp_alias)
+            and record.name == self.config.read_only_mcp_alias
+        )
+
     def _check_read_loop(self, records: list[ToolRecord]) -> GuardDecision:
         threshold = self.config.read_loop_threshold
         window_size = self.config.read_loop_window
@@ -631,7 +639,7 @@ class RuntimeGuard:
         # reads in the active window and charge them to the first edit.
         recent: deque[str | None] = deque(maxlen=min(window_size, len(records)))
         for record in records:
-            is_read = record_is_read_like(record)
+            is_read = self._is_read(record)
             if not recent and is_read:
                 continue
             recent.append(record.key if is_read else None)
@@ -659,7 +667,7 @@ class RuntimeGuard:
         last_action = ""
         for record in records:
             action = action_stagnation_key(record)
-            if self.config.track_repeated_reads and record.name != "exec_command" and record_is_read_like(record):
+            if self.config.track_repeated_reads and record.name != "exec_command" and self._is_read(record):
                 action = ""
             if not action:
                 streak = 0

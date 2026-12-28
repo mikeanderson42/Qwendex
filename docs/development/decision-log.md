@@ -1,5 +1,29 @@
 # Qwendex Development Decision Log
 
+## Count distinct pages for a selected MCP reader
+
+The action guard groups repeated function names. A reader can reach that
+limit by opening different pages in a single table. Allow an operator to
+classify one existing selector as read-only. Check its declaration on
+every request before using the balanced read rules for proposals and
+replayed calls. Preserve the stricter profile, explicit thresholds, call
+caps and collision handling. Never infer this property from page names,
+the model's arguments or a client annotation.
+
+## Limit setup for generated agent hooks
+
+Tool events start a fresh CLI process. Build only the agent parser for
+the exact generated hook command, share its arguments with the full CLI
+and keep the same dispatch and policy checks. Use the full parser for
+custom options, other events and help. Load HTTP request support when a
+local probe needs it. Compare the parsed arguments for every generated
+event and exercise the actual hook output in the smoke suite.
+
+Explain the next permitted step when rejecting an unsupported read-only
+command. Put delegation and verification advice in the Manager guidance.
+Keep the worker limits, read-only rules and reasoning settings independent
+of that advice.
+
 ## Preserve client ownership of an optional MCP function
 
 Some Chat backends accept only flat function names. Let operators select

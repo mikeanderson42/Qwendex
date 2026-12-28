@@ -195,6 +195,47 @@ def with_live_manager_identity(env):
     }
 
 
+def test_generated_hook_uses_same_agent_parser_and_defaults(monkeypatch):
+    cli = load_qwendex()
+    full = cli.command_line()
+    calls = []
+    original = cli.command_line
+
+    def observe(*, managed_hook_only=False):
+        calls.append(managed_hook_only)
+        return original(managed_hook_only=managed_hook_only)
+
+    monkeypatch.setattr(cli, "command_line", observe)
+    hooks = cli.managed_agent_hook_config(command_base="qwendex")["hooks"]
+    for event, entries in hooks.items():
+        argv = entries[0]["hooks"][0]["command"].split()[1:]
+        assert argv == ["agent", "hook", event, "--codex-hook-output"]
+        assert cli.parse_cli_args(argv) == full.parse_args(argv)
+        assert calls.pop() is True
+    # argparse versions disagree about a positional after an option.
+    # Unmanaged invocations must preserve the full parser's result or exit.
+    def outcome(parse, argv):
+        try:
+            return parse(argv)
+        except SystemExit as exc:
+            return exc.code
+
+    for argv in (
+        ["agent", "hook", "Other", "--codex-hook-output"],
+        ["agent", "hook", "Stop", "--json"],
+        ["agent", "hook", "--codex-hook-output", "PostToolUse"],
+        ["agent", "hook", "PreToolUse", "--codex-hook-output", "--event-json", "{}"],
+        ["--agent-use", "Off", "agent", "hook", "PreToolUse", "--codex-hook-output"],
+        ["agent", "hook-config", "--print", "--json"],
+        ["version"],
+    ):
+        assert outcome(cli.parse_cli_args, argv) == outcome(full.parse_args, argv)
+        assert calls.pop() is False
+    with pytest.raises(SystemExit) as error:
+        cli.parse_cli_args(["agent", "hook", "--help", "--codex-hook-output"])
+    assert error.value.code == 0 and calls.pop() is False
+
+
 def test_qwendex_parser_exposes_public_commands():
     qwendex = load_qwendex()
     parser = qwendex.command_line()
@@ -318,7 +359,7 @@ def test_qwendex_version_and_config_are_in_sync():
     sample_config = json.loads((ROOT / "config" / "qwendex" / "qwendex.sample.json").read_text(encoding="utf-8"))
     version = json_result("version", "--json")
 
-    assert qwendex.VERSION == "0.6.15"
+    assert qwendex.VERSION == "0.6.16"
     assert version["data"]["version"] == qwendex.VERSION
     assert project_config["version"] == qwendex.VERSION
     assert sample_config["version"] == qwendex.VERSION
@@ -1989,7 +2030,7 @@ def assert_same_root_supports_quoted_path(tmp_path, path_fragment):
 
     assert config["projects"] == {str(checkout): {"trust_level": "trusted"}}
     assert qwendex.returncode == 0, qwendex.stderr or qwendex.stdout
-    assert json.loads(qwendex.stdout)["data"]["version"] == "0.6.15"
+    assert json.loads(qwendex.stdout)["data"]["version"] == "0.6.16"
     assert qwendex_dev.returncode == 0, qwendex_dev.stderr or qwendex_dev.stdout
     assert sourced_env.returncode == 0, sourced_env.stderr or sourced_env.stdout
     assert sourced_env.stdout.strip() == str(checkout)
@@ -7008,6 +7049,12 @@ def test_qwendex_read_only_shell_gate_is_fail_closed_and_quote_aware(tmp_path):
         )
         assert rejected["decision"] == "block", command
         assert rejected["event"] == "agent.write_rejected", command
+        assert "Use simple reads such as cat, head or rg" in rejected["reason"]
+        assert "report it to the lead" in rejected["reason"]
+        assert qwendex.codex_hook_output("PreToolUse", rejected) == {
+            "decision": "block",
+            "reason": rejected["reason"],
+        }
 
     assert not qwendex.read_only_shell_command_allowed("pytest -q")
     assert qwendex.read_only_shell_command_allowed("pytest -q", allow_validation=True)

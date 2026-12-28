@@ -1,5 +1,19 @@
 # Release Notes
 
+## 0.6.16
+
+- The local bridge can now distinguish reading new pages from revisiting
+  earlier pages. [Mark a trusted MCP reader](local-models.md#use-one-mcp-function)
+  to enable it with the balanced guard.
+- Generated tool hooks skip setup for unrelated CLI commands. Local model
+  checks load the HTTP client only when a network probe is needed.
+- [Manager Mode](manager-mode.md#when-to-delegate) now gives the lead
+  guidance on when to keep a task in one session, how to divide independent
+  checks and how to verify saved work.
+- Managed read-only refusals suggest simple inspection commands and
+  explain when to ask the lead for a check. The allowed commands, worker
+  limits and Codex `0.180.0` target are unchanged.
+
 ## 0.6.15
 
 - Keep the Codex `0.180.0` target. The local model catalog now recommends

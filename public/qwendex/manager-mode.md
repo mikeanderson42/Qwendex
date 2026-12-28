@@ -12,6 +12,23 @@ explicitly read-only child lanes. Qwendex planning, hooks, ledgers, reports,
 and validation metadata are advisory: they do not authorize or block prompts,
 root tools, publish/release commands, or final responses.
 
+## When to delegate
+
+A short sequence of dependent edits often fits one session. Group independent
+file reads when possible. Check each change before running a command that
+depends on it. A worker adds another conversation and a review step, so use
+one when a separate check can run alongside the main task.
+
+For example, the lead can inspect a calculation while a read-only worker
+checks the source requirements. A second worker can check a separate file.
+Give each worker a clear stopping point and ask for evidence and exceptions.
+If a managed read-only worker needs a script it cannot run, the lead can
+perform that check within its existing permissions or report the gap.
+Recompute important values from the inputs and verify the saved result.
+Two reviewers can agree on the same mistake.
+
+## Select a mode
+
 Public modes are ordered:
 
 ```text

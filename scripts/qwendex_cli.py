@@ -15,9 +15,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
-import urllib.error
 import urllib.parse
-import urllib.request
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
@@ -37,7 +35,7 @@ except ModuleNotFoundError:  # Support direct importlib loading from repository 
     seal_native_reservation_projection = _native_reservation_module.seal_native_reservation_projection
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "0.6.15"
+VERSION = "0.6.16"
 EXEC_PROMPT_MAX_BYTES = 64 * 1024
 CONFIG_DIR = ROOT / "config" / "qwendex"
 DEFAULT_PROJECT_CONFIG = CONFIG_DIR / "qwendex.json"
@@ -2259,6 +2257,9 @@ def probe_local_qwen(config: Mapping[str, Any], *, env: Mapping[str, str] | None
             "visible_models": [model] if forced else [],
             "reason": "forced_available" if forced else "forced_unavailable",
         }
+    import urllib.error
+    import urllib.request
+
     try:
         timeout = float(policy["probe_timeout_seconds"])
         request = urllib.request.Request(url, headers={"Accept": "application/json"})
@@ -15534,8 +15535,9 @@ def pre_tool_gate(config: Mapping[str, Any], event: Mapping[str, Any], agent_pol
             "decision": "block",
             "event": "agent.write_rejected",
             "reason": (
-                f"Read-only profile {profile or 'read-only'} may run only managed allowlisted inspection commands; "
-                "shell expansion, wrappers, interpreters, redirection, and mutating commands are blocked."
+                f"Read-only profile {profile or 'read-only'} allows bounded inspection commands. "
+                "Use simple reads such as cat, head or rg. Shell expansion, wrappers, arbitrary scripts, "
+                "redirection and writes are blocked. If you need a different check, report it to the lead."
             ),
         }
     if not agent_id and depth == 0 and not read_only_profile:
@@ -20796,11 +20798,43 @@ def command_version(args: argparse.Namespace, config: dict[str, Any]) -> dict[st
     )
 
 
-def command_line() -> argparse.ArgumentParser:
+def add_agent_arguments(agent: argparse.ArgumentParser) -> None:
+    agent.add_argument(
+        "action",
+        nargs="?",
+        choices=["status", "list", "inspect", "logs", "wait", "close", "tombstone", "policy", "profiles", "team", "plan", "metrics", "hook", "hook-config", "locks"],
+        default="status",
+    )
+    agent.add_argument("target", nargs="?")
+    agent.add_argument("--agent-id", default="")
+    agent.add_argument("--timeout", default="10s")
+    agent.add_argument("--reason", default="")
+    agent.add_argument("--event-json", default="")
+    agent.add_argument("--qwendex-command", default="")
+    agent.add_argument("--write", type=Path)
+    agent.add_argument("--print", action="store_true")
+    agent.add_argument("--install", action="store_true")
+    agent.add_argument("--verify", action="store_true")
+    agent.add_argument("--codex-home", default="")
+    agent.add_argument("--approve", action="store_true")
+    agent.add_argument("--force", action="store_true")
+    agent.add_argument("--prompt", default="")
+    agent.add_argument("--task-id", default="")
+    agent.add_argument("--limit", type=int, default=20)
+    agent.add_argument("--stale-after-minutes", type=int, default=0)
+    agent.add_argument("--codex-hook-output", action="store_true")
+    agent.add_argument("--json", action="store_true")
+
+
+def command_line(*, managed_hook_only: bool = False) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Qwendex public CLI")
     parser.add_argument("--config", type=Path, help="project Qwendex config")
     parser.add_argument("--agent-use", default="", help="effective agent policy: Lite, Medium, Heavy, or Manager")
     sub = parser.add_subparsers(dest="command", required=True)
+
+    if managed_hook_only:
+        add_agent_arguments(sub.add_parser("agent"))
+        return parser
 
     check = sub.add_parser("check")
     check.add_argument("--health-mode", choices=["advisory", "strict"], default="advisory")
@@ -20952,32 +20986,7 @@ def command_line() -> argparse.ArgumentParser:
     search_paths.add_argument("--page-token", default="")
     search_paths.add_argument("--json", action="store_true")
 
-    agent = sub.add_parser("agent")
-    agent.add_argument(
-        "action",
-        nargs="?",
-        choices=["status", "list", "inspect", "logs", "wait", "close", "tombstone", "policy", "profiles", "team", "plan", "metrics", "hook", "hook-config", "locks"],
-        default="status",
-    )
-    agent.add_argument("target", nargs="?")
-    agent.add_argument("--agent-id", default="")
-    agent.add_argument("--timeout", default="10s")
-    agent.add_argument("--reason", default="")
-    agent.add_argument("--event-json", default="")
-    agent.add_argument("--qwendex-command", default="")
-    agent.add_argument("--write", type=Path)
-    agent.add_argument("--print", action="store_true")
-    agent.add_argument("--install", action="store_true")
-    agent.add_argument("--verify", action="store_true")
-    agent.add_argument("--codex-home", default="")
-    agent.add_argument("--approve", action="store_true")
-    agent.add_argument("--force", action="store_true")
-    agent.add_argument("--prompt", default="")
-    agent.add_argument("--task-id", default="")
-    agent.add_argument("--limit", type=int, default=20)
-    agent.add_argument("--stale-after-minutes", type=int, default=0)
-    agent.add_argument("--codex-hook-output", action="store_true")
-    agent.add_argument("--json", action="store_true")
+    add_agent_arguments(sub.add_parser("agent"))
 
     eval_parser = sub.add_parser("eval")
     eval_parser.add_argument("--case", default="")
@@ -21287,9 +21296,20 @@ def exit_code(data: Mapping[str, Any]) -> int:
     return 0 if data.get("status") in {"pass", "ready", "standby", "warning"} else 1
 
 
+def parse_cli_args(argv: list[str]) -> argparse.Namespace:
+    # Generated hooks start a fresh process for every tool. Omit unrelated
+    # subcommands only for the exact invocation emitted by managed_agent_hook_config.
+    managed_hook = (
+        len(argv) == 4
+        and argv[:2] == ["agent", "hook"]
+        and argv[2] in MANAGED_AGENT_HOOKS
+        and argv[3] == "--codex-hook-output"
+    )
+    return command_line(managed_hook_only=managed_hook).parse_args(argv)
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = command_line()
-    args = parser.parse_args(argv)
+    args = parse_cli_args(sys.argv[1:] if argv is None else argv)
     try:
         data = run(args)
     except Exception as exc:  # pragma: no cover - defensive CLI boundary

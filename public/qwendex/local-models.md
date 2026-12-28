@@ -97,6 +97,22 @@ methods. Use a non-sensitive sample and check the client tool result
 before relying on the integration. Clear the selector and restart the
 bridge to disable it.
 
+If the server guarantees that the function only reads data, you can
+allow longer scans of distinct pages. Start the bridge with this selector
+in place of the one above.
+
+```bash
+export CODEX_TEXTGEN_NATIVE_MCP_TOOL=read-only:mcp__tables.preview
+```
+
+The prefix tells the balanced loop guard to treat each new set of
+arguments as a separate read. Repeated pages and the overall call budget
+still count. This setting describes the function to the guard. It cannot
+prevent a server from making changes. Leave the prefix off for a writer,
+a mixed-purpose tool or a server you have not checked. The default action
+limit still applies under `max_safety` or when you set a custom read-loop
+threshold, read window or action threshold.
+
 ## Check a local file edit
 
 The [default catalog](../../config/local_llm_stack/qwen_local_model_catalog.json)
