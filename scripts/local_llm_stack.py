@@ -12,7 +12,9 @@ import base64
 import importlib.util
 import json
 import os
+import re
 import shlex
+import shutil
 import socket
 import subprocess
 import sys
@@ -85,6 +87,9 @@ class ServiceDefinition:
     models_url: str = ""
     status_url: str = ""
     notes: str = ""
+    manager: str = "tmux"
+    manager_target: str = ""
+    autostart: bool = True
 
 
 @dataclass(frozen=True)
@@ -123,6 +128,9 @@ class BackendProfile:
     mtp_expected: bool | None = None
     notes: str = ""
     service_overrides: dict[str, dict[str, Any]] = field(default_factory=dict)
+    context_tokens: int = 0
+    vision: bool | None = None
+    chat_interfaces: dict[str, dict[str, Any]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -133,6 +141,7 @@ class ServiceRuntimeState:
     runtime_state: str
     last_error: str = ""
     status_health: HealthCheckResult | None = None
+    manager_state: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -264,6 +273,9 @@ def load_config(path: Path | None = None) -> StackConfig:
             models_url=item.get("models_url", item["health_url"]),
             status_url=item.get("status_url", ""),
             notes=item.get("notes", ""),
+            manager=item.get("manager", "tmux"),
+            manager_target=item.get("manager_target", ""),
+            autostart=bool(item.get("autostart", True)),
         )
         for item in data.get("services", [])
     ]
@@ -301,6 +313,9 @@ def load_config(path: Path | None = None) -> StackConfig:
             mtp_expected=item.get("mtp_expected", None),
             notes=item.get("notes", ""),
             service_overrides=dict(item.get("service_overrides", {})),
+            context_tokens=int(item.get("context_tokens", 0)),
+            vision=item.get("vision"),
+            chat_interfaces=dict(item.get("chat_interfaces", {})),
         )
         for item in data.get("backend_profiles", [])
     ]
@@ -370,6 +385,9 @@ def apply_service_override(service: ServiceDefinition, override: dict[str, Any])
         "models_url",
         "status_url",
         "notes",
+        "manager",
+        "manager_target",
+        "autostart",
     ):
         if key in override:
             updates[key] = override[key]
@@ -398,7 +416,10 @@ def apply_backend_profile(cfg: StackConfig) -> StackConfig:
     for service in cfg.services:
         override = profile.service_overrides.get(service.name, {})
         services.append(apply_service_override(service, override) if override else service)
-    return replace(cfg, services=services)
+    interfaces = {name: dict(value) for name, value in cfg.chat_interfaces.items()}
+    for name, override in profile.chat_interfaces.items():
+        interfaces[name] = {**interfaces.get(name, {}), **override}
+    return replace(cfg, services=services, chat_interfaces=interfaces)
 
 
 def port_open(port: int, host: str = "127.0.0.1", timeout: float = 0.4) -> bool:
@@ -529,6 +550,51 @@ def health_is_ready(health: HealthCheckResult) -> bool:
     return health.endpoint_responding and health.state == "healthy"
 
 
+def native_service_state(service: ServiceDefinition) -> dict[str, str]:
+    if service.manager not in {"systemd-user", "docker"}:
+        raise StackError(f"Unsupported service manager: {service.manager}")
+    if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.@:-]*", service.manager_target):
+        raise StackError(f"Invalid manager target for {service.name}")
+    if service.manager == "systemd-user":
+        cp = run(["systemctl", "--user", "show", service.manager_target,
+                  "--property=LoadState,ActiveState,SubState,Result"], timeout=5)
+        values = dict(line.split("=", 1) for line in cp.stdout.splitlines() if "=" in line)
+        return {"state": values.get("ActiveState", "unknown"),
+                "detail": values.get("SubState", ""),
+                "error": cp.stderr.strip() if cp.returncode else "",
+                "load_state": values.get("LoadState", "unknown")}
+    cp = run(["docker", "inspect", "--format", "{{json .State}}", service.manager_target], timeout=5)
+    if cp.returncode:
+        return {"state": "unknown", "error": cp.stderr.strip()}
+    try:
+        state = json.loads(cp.stdout)
+        return {"state": "active" if state.get("Running") else "failed" if state.get("Status") == "dead" else "inactive",
+                "detail": str(state.get("Status", "")), "error": str(state.get("Error", ""))}
+    except (ValueError, AttributeError):
+        return {"state": "unknown", "error": "Invalid Docker state response"}
+
+
+def native_service_action(service: ServiceDefinition, action: str) -> ActionResult:
+    observed = native_service_state(service)
+    if observed.get("load_state") == "not-found" or observed["state"] == "unknown":
+        return ActionResult(False, f"Cannot observe {service.manager_target}", [observed.get("error", "")])
+    command = (["systemctl", "--user", action, service.manager_target]
+               if service.manager == "systemd-user" else ["docker", action, service.manager_target])
+    cp = run(command, timeout=service.startup_timeout_seconds if action == "start" else 60)
+    if cp.returncode:
+        return ActionResult(False, f"Failed to {action} {service.name}", [cp.stderr.strip(), cp.stdout.strip()])
+    if action == "start":
+        ready = wait_for_service(service)
+        observed = native_service_state(service)
+        return ActionResult(ready.ok and observed["state"] == "active",
+                            f"started {service.name} via {service.manager}: {service.manager_target}; {ready.message}", ready.details)
+    observed = native_service_state(service)
+    closed = wait_for_port_closed(service.port, timeout_seconds=10)
+    return ActionResult(observed["state"] == "inactive" and closed,
+                        f"stopped {service.name} via {service.manager}: {service.manager_target}" if closed and observed["state"] == "inactive"
+                        else f"Stop incomplete for {service.name}: manager={observed['state']}, port {service.port} {'open' if not closed else 'closed'}")
+
+
 def service_runtime_state(service: ServiceDefinition, session: TmuxSessionState) -> ServiceRuntimeState:
     health = http_health(service.health_url, service.port)
     status_health = http_health(service.status_url, service.port) if service.status_url else None
@@ -537,6 +603,16 @@ def service_runtime_state(service: ServiceDefinition, session: TmuxSessionState)
     last_error = health.error
     if status_health is not None and not health_is_ready(status_health):
         last_error = status_health.error or f"status endpoint is {status_health.state}: {service.status_url}"
+    if service.manager != "tmux":
+        managed = native_service_state(service)
+        active = managed["state"]
+        runtime = ("healthy" if active == "active" and ready else "starting" if active == "activating"
+                   else "stopped" if active == "inactive" and not health.port_occupied else "unhealthy")
+        if runtime == "stopped":
+            last_error = ""
+        elif runtime != "healthy":
+            last_error = managed.get("error") or f"{service.manager_target}: {active}; {last_error}"
+        return ServiceRuntimeState(service, health, window, runtime, last_error, status_health, managed)
     if window.count > 1:
         runtime = "duplicate"
     elif window.exists and window.pane_dead:
@@ -564,9 +640,15 @@ def collect_runtime(cfg: StackConfig) -> tuple[TmuxSessionState, list[ServiceRun
 
 def config_errors(cfg: StackConfig) -> list[str]:
     errors: list[str] = []
-    if not tmux_available():
+    if any(service.manager == "tmux" and service.autostart for service in cfg.services) and not tmux_available():
         errors.append("tmux is not installed or not on PATH")
     for service in cfg.services:
+        if service.manager != "tmux":
+            if service.manager not in {"systemd-user", "docker"}:
+                errors.append(f"{service.name}: unsupported manager {service.manager}")
+            if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.@:-]*", service.manager_target):
+                errors.append(f"{service.name}: invalid manager target")
+            continue
         command_name = shlex.split(service.command)[0] if service.command else ""
         if command_name and command_name.startswith("scripts/"):
             script_path = cfg.repo_root / command_name
@@ -591,15 +673,18 @@ def build_reconcile_plan(cfg: StackConfig) -> ReconcilePlan:
     actions: list[str] = []
     warnings: list[str] = config_errors(cfg)
     destructive: list[str] = []
-    if not tmux_available():
+    needs_tmux = any(service.manager == "tmux" and service.autostart for service in cfg.services)
+    if needs_tmux and not tmux_available():
         warnings.append("tmux is not available; services cannot be managed persistently.")
         return ReconcilePlan(actions, warnings, destructive)
     if session.duplicate_sessions:
         warnings.append("duplicate-looking tmux sessions: " + ", ".join(session.duplicate_sessions))
-    if not session.exists:
+    if needs_tmux and not session.exists:
         actions.append(f"create tmux session {cfg.tmux_session}")
     for state in states:
         service = state.definition
+        if not service.autostart:
+            continue
         if state.tmux_window.count > 1:
             warnings.append(f"{service.name} has duplicate windows in {cfg.tmux_session}; no new window will be created.")
         if state.runtime_state == "stale":
@@ -610,7 +695,9 @@ def build_reconcile_plan(cfg: StackConfig) -> ReconcilePlan:
         elif state.runtime_state == "externally-managed":
             warnings.append(f"{service.name} endpoint or port exists outside the managed tmux window; leaving it alone.")
         elif state.runtime_state == "unhealthy":
-            if state.tmux_window.live:
+            if service.manager != "tmux":
+                warnings.append(f"{service.name}: {service.manager_target} is unhealthy; inspect its logs before restarting.")
+            elif state.tmux_window.live:
                 warnings.append(f"{service.name} is live but unhealthy; use restart after reviewing logs.")
             else:
                 warnings.append(
@@ -824,6 +911,12 @@ def start_one(cfg: StackConfig, name: str, *, wait: bool = False) -> ActionResul
     session, states = collect_runtime(cfg)
     state_by_name = {item.definition.name: item for item in states}
     current = state_by_name[name]
+    if service.manager != "tmux":
+        if current.runtime_state == "healthy":
+            return ActionResult(True, f"{service.name} already healthy via {service.manager}; no duplicate started.")
+        if current.health.port_occupied and current.manager_state.get("state") not in {"active", "activating"}:
+            return ActionResult(False, f"{service.name} port {service.port} is occupied outside {service.manager_target}.")
+        return native_service_action(service, "start")
     if current.runtime_state in {"healthy", "externally-managed"}:
         return ActionResult(True, f"{service.name} already {current.runtime_state}; no new window created.")
     if current.runtime_state == "duplicate":
@@ -866,44 +959,68 @@ def start_one(cfg: StackConfig, name: str, *, wait: bool = False) -> ActionResul
 
 
 def start_services(cfg: StackConfig, target: str, *, wait: bool = True) -> list[ActionResult]:
-    names = [service.name for service in cfg.services] if target == "all" else [target]
     results: list[ActionResult] = []
-    for name in names:
+    visited: set[str] = set()
+    visiting: set[str] = set()
+
+    def start(name: str) -> bool:
+        if name in visited:
+            return True
+        if name in visiting:
+            raise StackError(f"Circular service dependency: {name}")
+        visiting.add(name)
         service = service_by_name(cfg, name)
         for dep in service.depends_on:
-            if dep not in names:
-                dep_result = start_one(cfg, dep, wait=wait)
-                results.append(dep_result)
-                if not dep_result.ok:
-                    return results
+            if not start(dep):
+                return False
         result = start_one(cfg, name, wait=wait)
         results.append(result)
-        if not result.ok:
-            return results
+        visiting.remove(name)
+        visited.add(name)
+        return result.ok
+
+    names = [service.name for service in cfg.services if service.autostart] if target == "all" else [target]
+    for name in names:
+        if not start(name):
+            break
     return results
 
 
 def stop_services(cfg: StackConfig, target: str) -> list[ActionResult]:
-    ensure_session(cfg)
     names = [service.name for service in reversed(cfg.services)] if target == "all" else [target]
     results: list[ActionResult] = []
     for name in names:
         service = service_by_name(cfg, name)
+        if service.manager != "tmux":
+            result = native_service_action(service, "stop")
+            results.append(result)
+            if not result.ok:
+                break
+            continue
         windows = managed_windows_for_service(cfg, name) if target == "all" else {service.window_name}
         for window in sorted(windows):
             kill_window(cfg, window)
-        wait_for_port_closed(service.port)
-        results.append(ActionResult(True, f"stopped managed window(s) if present: {', '.join(sorted(windows))}"))
+        closed = wait_for_port_closed(service.port, timeout_seconds=10)
+        results.append(ActionResult(closed, f"stopped managed window(s) if present: {', '.join(sorted(windows))}"
+                                    if closed else f"{service.name} port {service.port} remains open; unmanaged process left alone"))
+        if not closed:
+            break
     return results
 
 
 def restart_services(cfg: StackConfig, target: str) -> list[ActionResult]:
     results = stop_services(cfg, target)
-    results.extend(start_services(cfg, target, wait=True))
+    if all(result.ok for result in results):
+        results.extend(start_services(cfg, target, wait=True))
     return results
 
 
 def reset_stack(cfg: StackConfig) -> ActionResult:
+    stopped = stop_services(cfg, "all")
+    if not all(result.ok for result in stopped):
+        return ActionResult(False, "Reset stopped because a service could not be stopped", [result.message for result in stopped])
+    if not any(service.manager == "tmux" for service in cfg.services):
+        return ActionResult(True, "Stopped configured native services")
     if not tmux_available():
         return ActionResult(False, "tmux is not available.")
     if tmux(["has-session", "-t", cfg.tmux_session], capture=True).returncode == 0:
@@ -925,10 +1042,27 @@ def attach_window(cfg: StackConfig, window: str) -> None:
 
 def capture_logs(cfg: StackConfig, service_name: str) -> str:
     service = service_by_name(cfg, service_name)
+    if service.manager != "tmux":
+        native_service_state(service)  # Validate the configured target before invoking its manager.
+        args = (["journalctl", "--user", "-u", service.manager_target, "-n", str(service.log_lines), "--no-pager"]
+                if service.manager == "systemd-user" else ["docker", "logs", "--tail", str(service.log_lines), service.manager_target])
+        cp = run(args, timeout=10)
+        return cp.stdout + cp.stderr
     if not window_exists(cfg, service.window_name):
         return f"No managed window exists for {service.name}."
     cp = tmux(["capture-pane", "-p", "-t", f"{cfg.tmux_session}:{service.window_name}", "-S", f"-{service.log_lines}"], capture=True)
     return cp.stdout if cp.returncode == 0 else cp.stderr
+
+
+def attach_service(cfg: StackConfig, service_name: str) -> None:
+    service = service_by_name(cfg, service_name)
+    if service.manager == "tmux":
+        attach_window(cfg, service.window_name)
+        return
+    native_service_state(service)
+    args = (["journalctl", "--user", "-u", service.manager_target, "-n", str(service.log_lines), "-f"]
+            if service.manager == "systemd-user" else ["docker", "logs", "--tail", str(service.log_lines), "-f", service.manager_target])
+    run(args, capture=False)
 
 
 class ProjectStore:
@@ -995,6 +1129,8 @@ class ProjectStore:
         self.data["default_backend_profile"] = profile_name
         if also_active:
             self.data["active_backend_profile"] = profile_name
+        else:
+            self.data.setdefault("active_backend_profile", self.cfg.active_backend_profile)
         self.save()
 
 
@@ -1034,10 +1170,7 @@ def active_backend_profile(cfg: StackConfig) -> BackendProfile:
 
 
 def terminal_width(default: int = 132) -> int:
-    try:
-        return max(os.get_terminal_size().columns, default)
-    except OSError:
-        return default
+    return max(40, shutil.get_terminal_size(fallback=(default, 24)).columns)
 
 
 def trunc(value: str, width: int) -> str:
@@ -1066,10 +1199,12 @@ def current_gpu_summary() -> dict[str, Any]:
             "--format=csv,noheader,nounits",
         ],
         capture=True,
+        timeout=5,
     )
     if cp.returncode != 0 or not cp.stdout.strip():
         return {"available": False, "error": cp.stderr.strip()}
-    first = cp.stdout.splitlines()[0]
+    rows = cp.stdout.splitlines()
+    first = max(rows, key=lambda row: int(row.split(",")[1].strip()) if len(row.split(",")) >= 5 and row.split(",")[1].strip().isdigit() else 0)
     parts = [part.strip() for part in first.split(",")]
     if len(parts) < 5:
         return {"available": False, "error": first}
@@ -1093,20 +1228,28 @@ def model_role_hint(profile: BackendProfile) -> str:
         "llamacpp-gguf": "llama.cpp GGUF backend profile",
         "vllm-gguf": "vLLM GGUF backend profile",
         "koboldcpp-gguf": "KoboldCPP GGUF backend profile",
+        "ninfer": "Ninfer native model host",
     }
     return kind_hints.get(profile.backend_kind, "")
 
 
 def backend_profile_vision_flag(profile: BackendProfile) -> str:
+    if profile.vision is not None:
+        return "on" if profile.vision else "off"
     command = profile.service_overrides.get("textgen", {}).get("command", "")
     env = command_env_assignments(command)
-    if profile.backend_kind in {"vllm-gguf", "llamacpp-gguf", "koboldcpp-gguf"}:
-        return "off"
     disabled = env.get("TEXTGEN_DISABLE_VISION", "").lower() in {"1", "true", "yes", "on"}
     if disabled:
         return "off"
-    if "TEXTGEN_MMPROJ" in env or "vision" in profile.name.lower() or "vision" in profile.display_name.lower():
+    if (
+        "TEXTGEN_MMPROJ" in env
+        or "LLAMACPP_MMPROJ_PATH" in env
+        or "vision" in profile.name.lower()
+        or "vision" in profile.display_name.lower()
+    ):
         return "on"
+    if profile.backend_kind in {"vllm-gguf", "llamacpp-gguf", "koboldcpp-gguf"}:
+        return "off"
     if profile.backend_kind.startswith("textgen") and profile.model_path:
         return "auto"
     return "-"
@@ -1365,6 +1508,8 @@ def launch_open_webui(cfg: StackConfig, interface_name: str = "open-webui", *, r
     interface = cfg.chat_interfaces.get(interface_name)
     if interface is None:
         return ActionResult(False, f"unknown chat interface: {interface_name}")
+    if interface.get("available") is False and not reload_backend:
+        return ActionResult(False, str(interface.get("notes", "This profile is API-only; switch to the chat profile first.")))
 
     details: list[str] = []
     backend_profile = str(interface.get("backend_profile", "")).strip()
@@ -1374,10 +1519,14 @@ def launch_open_webui(cfg: StackConfig, interface_name: str = "open-webui", *, r
         details.extend(result.message for result in reload_results)
         if not all(result.ok for result in reload_results):
             return ActionResult(False, f"failed to activate backend profile {backend_profile} for {interface_name}", details)
+        cfg = load_config(cfg.raw_path)
+        interface = cfg.chat_interfaces[interface_name]
     elif backend_profile:
         model_running, model_detail = textgen_loaded_model_state(cfg)
         if model_running:
-            details.append(f"preserved running TextGen model(s): {model_detail}")
+            if cfg.active_backend_profile != backend_profile:
+                return ActionResult(False, "A different model profile is running; use --reload-backend to switch it before opening this interface.")
+            details.append(f"preserved running model(s): {model_detail}")
         else:
             profile_result = set_backend_profile(cfg, backend_profile)
             details.append(profile_result.message)
@@ -1397,6 +1546,14 @@ def launch_open_webui(cfg: StackConfig, interface_name: str = "open-webui", *, r
     script = interface.get("windows_start_script", r"C:\open-webui\start-open-webui.ps1")
     ps_check = run(["bash", "-lc", "command -v powershell.exe >/dev/null 2>&1"], capture=True)
     if ps_check.returncode != 0:
+        if any(service.name == interface_name for service in cfg.services):
+            results = start_services(cfg, interface_name, wait=True)
+            details.extend(result.message for result in results)
+            if not all(result.ok for result in results):
+                return ActionResult(False, f"failed to start {interface_name}", details)
+            browser_url = str(interface.get("browser_url", target_url))
+            details.append(open_url_detached(browser_url))
+            return ActionResult(True, f"opened {interface_name} at {browser_url}; backend target is {target}", details)
         service_path = Path.home() / ".config" / "systemd" / "user" / "open-webui-local.service"
         if not service_path.exists():
             return ActionResult(
@@ -1462,7 +1619,12 @@ def launch_provider(cfg: StackConfig, provider_name: str, project: Path, *, atta
     missing = services_missing_for_provider(cfg, provider)
     details: list[str] = []
     if missing and provider.auto_start_services:
-        start_results = start_services(cfg, "all", wait=True)
+        start_results = []
+        for required in missing:
+            required_results = start_services(cfg, required, wait=True)
+            start_results.extend(required_results)
+            if not all(result.ok for result in required_results):
+                break
         details.extend(result.message for result in start_results)
         if not all(result.ok for result in start_results):
             return ActionResult(False, "required services did not start cleanly", details)
@@ -1549,13 +1711,14 @@ def service_model_summary(cfg: StackConfig, state: ServiceRuntimeState) -> dict[
     advertised = list(state.health.models)
     active_profile = active_backend_profile(cfg)
     if state.definition.name == "textgen":
-        summary = advertised[0] if advertised else active_profile.model_alias
+        loaded = bool(advertised) and state.runtime_state in {"healthy", "externally-managed"}
+        summary = advertised[0] if loaded else "none"
         return {
             "kind": "loaded_backend",
-            "loaded_model": summary,
+            "loaded_model": summary if loaded else "",
             "active_alias": active_profile.model_alias,
             "advertised_models": advertised,
-            "models_are_loaded": True,
+            "models_are_loaded": loaded,
             "summary": summary,
         }
     if state.definition.name in {"litellm", "bridge"}:
@@ -1584,6 +1747,10 @@ def service_state_to_dict(cfg: StackConfig, state: ServiceRuntimeState) -> dict[
         "name": service.name,
         "display_name": service.display_name,
         "provider_type": service.provider_type,
+        "manager": service.manager,
+        "manager_target": service.manager_target,
+        "manager_state": state.manager_state,
+        "autostart": service.autostart,
         "runtime_state": state.runtime_state,
         "last_error": state.last_error,
         "port": service.port,
@@ -1630,6 +1797,8 @@ def backend_profile_to_dict(profile: BackendProfile, *, active: bool = False, cf
         "model_path": profile.model_path,
         "model_exists": bool(profile.model_path and Path(profile.model_path).exists()) if profile.model_path else None,
         "mtp_expected": profile.mtp_expected,
+        "context_tokens": profile.context_tokens,
+        "vision": profile.vision,
         "notes": profile.notes,
         "active": active,
         "role_hint": model_role_hint(profile),
@@ -1836,78 +2005,73 @@ def print_harness_ledger(data: dict[str, Any]) -> None:
             print(f"{row['id']}: {row['path']} [{row['artifact_kind']}]")
 
 
-def dashboard_text(cfg: StackConfig) -> str:
-    session, states = collect_runtime(cfg)
-    projects = ProjectStore(cfg)
-    active_profile = active_backend_profile(cfg)
-    active_perf = verification_summary(cfg, active_profile)
-    gpu = current_gpu_summary()
-    loaded_backend = ""
-    for state in states:
-        if state.definition.name == "textgen":
-            loaded_backend = service_model_summary(cfg, state)["summary"]
-            break
-    lines = [
-        cfg.name,
-        "=" * len(cfg.name),
-        f"config: {cfg.raw_path}",
-        f"project: {projects.current()}",
-        f"tmux: {cfg.tmux_session} ({'running' if session.exists else 'missing'})",
-    ]
-    lines.append("")
-    lines.append("Active backend")
-    lines.append("-" * 14)
-    lines.append(f"profile: {active_profile.name} ({active_profile.backend_kind})")
-    lines.append(f"display: {active_profile.display_name}")
-    lines.append(f"alias:   {active_profile.model_alias}")
-    if loaded_backend:
-        lines.append(f"loaded:  {loaded_backend}")
-    lines.append(f"MTP:     {yn_unknown(active_profile.mtp_expected)}")
-    hint = model_role_hint(active_profile)
-    if hint:
-        lines.append(f"role:    {hint}")
-    lines.append(f"receipt: {format_perf(active_perf)}")
+def color_enabled() -> bool:
+    return sys.stdout.isatty() and os.environ.get("TERM") != "dumb" and "NO_COLOR" not in os.environ
+
+
+def clear_screen() -> None:
+    if sys.stdout.isatty() and os.environ.get("TERM") != "dumb":
+        print("\033[2J\033[H", end="")
+
+
+def render_dashboard(cfg: StackConfig, states: list[ServiceRuntimeState], gpu: dict[str, Any], *, width: int, color: bool = False) -> str:
+    width = max(40, width)
+    profile = active_backend_profile(cfg)
+    default = backend_profile_by_name(cfg, cfg.default_backend_profile)
+    model_state = next((state for state in states if state.definition.name == "textgen"), None)
+    loaded = ", ".join(model_state.health.models) if model_state and model_state.runtime_state in {"healthy", "externally-managed"} else "none"
+    required = [state for state in states if state.definition.autostart]
+    ready = bool(required) and all(state.runtime_state in {"healthy", "externally-managed"} for state in required)
+    status = "READY" if ready else "ATTENTION" if any(state.runtime_state == "unhealthy" for state in required) else "OFFLINE / STARTING"
+    heading = trunc(cfg.name.upper(), max(12, width - len(status) - 3))
+    lines = [heading + " " * max(2, width - len(heading) - len(status)) + status, "─" * width]
+    features = []
+    if profile.backend_kind.lower() not in profile.display_name.lower():
+        features.append(profile.backend_kind)
+    if profile.context_tokens and f"{profile.context_tokens // 1024}k" not in profile.display_name.lower():
+        features.append(f"{profile.context_tokens // 1024}K")
+    features.append("vision " + backend_profile_vision_flag(profile))
+    if profile.mtp_expected:
+        features.append("MTP")
+    lines += [profile.display_name + "  ·  " + " · ".join(features), f"Loaded    {loaded}"]
+    if profile.name == default.name:
+        lines.append(f"Default / selected  {profile.display_name}")
+    else:
+        lines += [f"Selected  {profile.display_name}", f"Default   {default.display_name}"]
     if gpu.get("available"):
-        lines.append(
-            f"GPU:     {gpu['name']} | used {gpu['memory_used_mb']}MB / {gpu['memory_total_mb']}MB | "
-            f"free {gpu['memory_free_mb']}MB | util {gpu['gpu_utilization_percent']}%"
-        )
-    elif gpu.get("error"):
-        lines.append(f"GPU:     unavailable ({gpu['error']})")
-    lines.append("")
-    lines.append("Provider sessions")
-    lines.append("-" * 17)
-    for item in provider_sessions_to_dict(cfg):
-        if item["provider"] not in {"local-qwen-codex", "normal-codex"}:
-            continue
-        attach = f"tmux attach-session -t {item['session']}"
-        lines.append(f"{item['provider']:<18} {item['state']:<24} {attach}")
-    if session.duplicate_sessions:
-        lines.append("")
-        lines.append("warnings: duplicate-looking sessions: " + ", ".join(session.duplicate_sessions))
-    errors = config_errors(cfg)
-    if errors:
-        lines.append("config errors: " + "; ".join(errors))
-    lines.append("")
-    lines.append("Managed services")
-    lines.append("-" * 16)
-    lines.append(f"{'service':<10} {'state':<20} {'tmux':<10} {'port':<6} {'model / aliases'}")
-    lines.append("-" * 78)
-    table_width = terminal_width()
+        lines += [f"{gpu['name']}  |  {gpu['memory_used_mb'] / 1024:.1f} / {gpu['memory_total_mb'] / 1024:.1f} GiB  |  {gpu['gpu_utilization_percent']}% busy"]
+    lines += ["", f"{'SERVICE':<20} {'STATUS':<12} MANAGER / PORT"]
+    labels = {"healthy": "ready", "externally-managed": "external", "stopped": "off", "starting": "starting"}
     for state in states:
         service = state.definition
-        tmux_state = "live" if state.tmux_window.live else "stale" if state.tmux_window.exists else "missing"
-        model_summary = service_model_summary(cfg, state)["summary"]
-        if not model_summary and state.last_error:
-            model_summary = state.last_error[:42]
-        model_summary = trunc(model_summary, max(16, table_width - 52))
-        lines.append(f"{service.name:<10} {state.runtime_state:<20} {tmux_state:<10} {service.port:<6} {model_summary}")
-    plan = build_reconcile_plan(cfg)
-    if plan.warnings:
-        lines.append("")
-        lines.append("Warnings:")
-        lines.extend(f"- {item}" for item in plan.warnings)
+        if not service.autostart and state.runtime_state == "stopped":
+            continue
+        label = service.display_name + (" (optional)" if not service.autostart else "")
+        manager = "systemd" if service.manager == "systemd-user" else service.manager
+        state_label = labels.get(state.runtime_state, state.runtime_state)
+        if width < 70:
+            lines += [label, f"  {state_label}  ·  {manager}  ·  :{service.port}"]
+        else:
+            lines.append(f"{trunc(label, 20):<20} {state_label:<12} {manager}  :{service.port}")
+        if state.runtime_state == "unhealthy" and state.last_error:
+            lines.append("  " + state.last_error)
+    interface = cfg.chat_interfaces.get("open-webui", {})
+    if interface.get("available") is False:
+        lines.append("API-only profile · Open WebUI requires the chat default")
+    elif interface.get("url"):
+        lines.append("Chat  " + str(interface["url"]))
+    lines += ["─" * width]
+    lines = [trunc(line, width) for line in lines]
+    if color:
+        lines[0] = "\033[1;36m" + lines[0] + "\033[0m"
+        lines[1] = "\033[2m" + lines[1] + "\033[0m"
+        lines[-1] = "\033[2m" + lines[-1] + "\033[0m"
     return "\n".join(lines)
+
+
+def dashboard_text(cfg: StackConfig) -> str:
+    _, states = collect_runtime(cfg)
+    return render_dashboard(cfg, states, current_gpu_summary(), width=min(terminal_width(100), 110), color=color_enabled())
 
 
 def print_models(cfg: StackConfig) -> None:
@@ -1930,7 +2094,7 @@ def print_model_overview(cfg: StackConfig) -> None:
     print("==========================")
     print_models(cfg)
     print("")
-    print("Note: TextGen is the loaded backend. LiteLLM and the bridge advertise aliases; those aliases are not separate running models.")
+    print("The model endpoint reports loaded weights. Proxy aliases do not represent additional loaded models.")
 
 
 def models_to_dict(cfg: StackConfig) -> dict[str, Any]:
@@ -1945,63 +2109,32 @@ def models_to_dict(cfg: StackConfig) -> dict[str, Any]:
 
 
 def print_backend_profiles(cfg: StackConfig) -> None:
-    table_width = terminal_width()
-    print(f"active: {cfg.active_backend_profile}")
-    print(f"default: {cfg.default_backend_profile}")
-    print(f"{'sel':<3} {'profile':<28} {'kind':<12} {'mtp':<3} {'vis':<4} {'file':<7} {'verified':<28} {'alias / role'}")
-    print("-" * min(table_width, 132))
-    for profile in cfg.backend_profiles:
-        marker = "*" if profile.name == cfg.active_backend_profile else "D" if profile.name == cfg.default_backend_profile else " "
-        exists = "-"
-        if profile.model_path:
-            exists = "present" if Path(profile.model_path).exists() else "missing"
-        mtp = "Y" if profile.mtp_expected is True else "N" if profile.mtp_expected is False else "?"
-        vision = backend_profile_vision_flag(profile)
-        perf = format_perf(verification_summary(cfg, profile))
-        role = model_role_hint(profile)
-        detail = profile.model_alias or profile.display_name
-        if role:
-            detail = f"{detail} | {role}"
-        detail = trunc(detail, max(12, table_width - 94))
-        print(
-            f"{marker:<3} {trunc(profile.name, 28):<28} {trunc(profile.backend_kind, 12):<12} "
-            f"{mtp:<3} {vision:<4} {exists:<7} {trunc(perf, 28):<28} {detail}"
-        )
+    width = min(terminal_width(100), 110)
+    for idx, profile in enumerate(cfg.backend_profiles, 1):
+        marks = []
+        if profile.name == cfg.active_backend_profile:
+            marks.append("selected")
+        if profile.name == cfg.default_backend_profile:
+            marks.append("default")
+        if profile.model_path and not Path(profile.model_path).exists():
+            marks.append("missing")
+        if profile.chat_interfaces.get("open-webui", {}).get("available") is False:
+            marks.append("API only")
+        context = f" · {profile.context_tokens // 1024}K" if profile.context_tokens else ""
+        print(trunc(f"  {idx:>2}  {profile.display_name}", width))
+        print(trunc(f"      {profile.backend_kind}{context} · vision {backend_profile_vision_flag(profile)}" + (" · " + ", ".join(marks) if marks else ""), width))
 
 
 def choose_backend_profile(cfg: StackConfig) -> BackendProfile | None:
-    print("Backend model profiles")
-    print("======================")
-    print(f"active: {cfg.active_backend_profile}")
-    print(f"default: {cfg.default_backend_profile}")
-    table_width = terminal_width()
-    print(f"{'#':<4} {'sel':<3} {'profile':<28} {'kind':<12} {'mtp':<3} {'vis':<4} {'file':<7} {'verified':<24} {'alias / role'}")
-    print("-" * min(table_width, 132))
-    for idx, profile in enumerate(cfg.backend_profiles, 1):
-        marker = "*" if profile.name == cfg.active_backend_profile else "D" if profile.name == cfg.default_backend_profile else " "
-        mtp = "Y" if profile.mtp_expected is True else "N" if profile.mtp_expected is False else "?"
-        vision = backend_profile_vision_flag(profile)
-        exists = "-"
-        if profile.model_path:
-            exists = "present" if Path(profile.model_path).exists() else "missing"
-        role = model_role_hint(profile)
-        perf = format_perf(verification_summary(cfg, profile))
-        detail = profile.model_alias or profile.display_name
-        if role:
-            detail = f"{detail} | {role}"
-        detail = trunc(detail, max(12, table_width - 95))
-        print(
-            f"{idx:<4} {marker:<3} {trunc(profile.name, 28):<28} {trunc(profile.backend_kind, 12):<12} "
-            f"{mtp:<3} {vision:<4} {exists:<7} {trunc(perf, 24):<24} {detail}"
-        )
-    print("  b) back")
-    choice = input("Choice: ").strip().lower()
+    width = min(terminal_width(100), 110)
+    print("Available models\n" + "─" * width)
+    print_backend_profiles(cfg)
+    print("\n  b  Back")
+    choice = input("Model: ").strip().lower()
     if choice in {"", "b"}:
         return None
-    if choice.isdigit():
-        index = int(choice) - 1
-        if 0 <= index < len(cfg.backend_profiles):
-            return cfg.backend_profiles[index]
+    if choice.isdigit() and 0 < int(choice) <= len(cfg.backend_profiles):
+        return cfg.backend_profiles[int(choice) - 1]
     raise StackError("Invalid model choice.")
 
 
@@ -2235,10 +2368,26 @@ def prune_missing_backend_profiles(cfg: StackConfig, *, apply: bool = False) -> 
     return ActionResult(True, f"pruned {len(missing_names)} missing backend profile(s)", details)
 
 
+def backend_selection_conflict(cfg: StackConfig, profile_name: str) -> str:
+    if profile_name == cfg.active_backend_profile:
+        return ""
+    _, states = collect_runtime(cfg)
+    for state in states:
+        if state.definition.name == "textgen" and (
+            state.health.port_occupied or state.tmux_window.live
+            or state.manager_state.get("state") in {"active", "activating", "deactivating"}
+        ):
+            return "The current model is still running. Use model-reload to switch hosts, or stop it before changing the active selection."
+    return ""
+
+
 def set_backend_profile(cfg: StackConfig, profile_name: str) -> ActionResult:
     profile = backend_profile_by_name(cfg, profile_name)
     if profile.model_path and not Path(profile.model_path).exists():
         return ActionResult(False, f"model file is missing for backend profile {profile_name}: {profile.model_path}")
+    conflict = backend_selection_conflict(cfg, profile_name)
+    if conflict:
+        return ActionResult(False, conflict)
     ProjectStore(cfg).set_active_backend_profile(profile_name)
     return ActionResult(True, f"active backend profile set to {profile_name}")
 
@@ -2247,22 +2396,33 @@ def set_default_backend_profile(cfg: StackConfig, profile_name: str, *, also_act
     profile = backend_profile_by_name(cfg, profile_name)
     if profile.model_path and not Path(profile.model_path).exists():
         return ActionResult(False, f"model file is missing for backend profile {profile_name}: {profile.model_path}")
+    conflict = backend_selection_conflict(cfg, profile_name) if also_active else ""
+    if conflict:
+        return ActionResult(False, conflict)
     ProjectStore(cfg).set_default_backend_profile(profile_name, also_active=also_active)
     suffix = " and active backend profile" if also_active else ""
     return ActionResult(True, f"default{suffix} set to {profile_name}")
 
 
 def reload_backend_profile(cfg: StackConfig, profile_name: str) -> list[ActionResult]:
+    profile = backend_profile_by_name(cfg, profile_name)
+    if profile.model_path and not Path(profile.model_path).exists():
+        return [ActionResult(False, f"model file is missing for backend profile {profile_name}: {profile.model_path}")]
+    stopped = stop_services(cfg, "all")
+    if not all(result.ok for result in stopped):
+        return stopped
     result = set_backend_profile(cfg, profile_name)
     if not result.ok:
         return [result]
     reloaded_cfg = load_config(cfg.raw_path)
-    results = [result]
-    results.extend(restart_services(reloaded_cfg, "all"))
+    results = [*stopped, result]
+    results.extend(start_services(reloaded_cfg, "all", wait=True))
     return results
 
 
 def config_with_textgen_env_overrides(cfg: StackConfig, env: dict[str, str]) -> StackConfig:
+    if env and service_by_name(cfg, "textgen").manager != "tmux":
+        raise StackError("This model uses a native service profile. Change its host configuration instead of applying tmux/llama.cpp overrides.")
     services: list[ServiceDefinition] = []
     for service in cfg.services:
         if service.name == "textgen":
@@ -2299,14 +2459,22 @@ def config_with_textgen_env_overrides(cfg: StackConfig, env: dict[str, str]) -> 
 
 
 def reload_backend_profile_custom(cfg: StackConfig, profile_name: str, custom: CustomTextgenOverride) -> list[ActionResult]:
+    selected = backend_profile_by_name(cfg, profile_name)
+    preview = apply_backend_profile(replace(cfg, active_backend_profile=selected.name))
+    config_with_textgen_env_overrides(preview, custom.env)
+    if selected.model_path and not Path(selected.model_path).exists():
+        return [ActionResult(False, f"model file is missing for backend profile {profile_name}: {selected.model_path}")]
+    stopped = stop_services(cfg, "all")
+    if not all(result.ok for result in stopped):
+        return stopped
     result = set_backend_profile(cfg, profile_name)
     if not result.ok:
         return [result]
     reloaded_cfg = load_config(cfg.raw_path)
     effective_cfg = config_with_textgen_env_overrides(reloaded_cfg, custom.env)
     details = [custom.description] if custom.description else []
-    results = [ActionResult(True, f"active backend profile set to {profile_name} with temporary backend overrides", details)]
-    results.extend(restart_services(effective_cfg, "all"))
+    results = [*stopped, ActionResult(True, f"active backend profile set to {profile_name} with temporary backend overrides", details)]
+    results.extend(start_services(effective_cfg, "all", wait=True))
     return results
 
 
@@ -2329,6 +2497,8 @@ def parse_extra_env_assignments(raw: str) -> dict[str, str]:
 
 
 def prompt_custom_textgen_overrides(profile: BackendProfile) -> CustomTextgenOverride | None:
+    if profile.service_overrides.get("textgen", {}).get("manager", "tmux") != "tmux":
+        raise StackError("This model uses a native service profile. Edit its host profile for context, cache, or concurrency settings.")
     override = profile.service_overrides.get("textgen", {})
     command = str(override.get("command", "scripts/run_textgen_qwen_exl3.sh"))
     current = command_env_assignments(command)
@@ -2364,6 +2534,7 @@ def prompt_custom_textgen_overrides(profile: BackendProfile) -> CustomTextgenOve
         ("VLLM_CHAT_TEMPLATE", "vLLM chat template"),
         ("VLLM_EXTRA_ARGS", "vLLM extra args"),
         ("LLAMACPP_MODEL_PATH", "llama.cpp GGUF path"),
+        ("LLAMACPP_MMPROJ_PATH", "llama.cpp multimodal projector"),
         ("LLAMACPP_CTX_SIZE", "llama.cpp context tokens"),
         ("LLAMACPP_CACHE_TYPE_K", "llama.cpp K cache type"),
         ("LLAMACPP_CACHE_TYPE_V", "llama.cpp V cache type"),
@@ -2380,6 +2551,8 @@ def prompt_custom_textgen_overrides(profile: BackendProfile) -> CustomTextgenOve
         ("LLAMACPP_REASONING", "llama.cpp reasoning mode"),
         ("LLAMACPP_REASONING_FORMAT", "llama.cpp reasoning format"),
         ("LLAMACPP_REASONING_BUDGET", "llama.cpp reasoning budget"),
+        ("LLAMACPP_SPEC_TYPE", "llama.cpp speculative mode"),
+        ("LLAMACPP_SPEC_DRAFT_N_MAX", "llama.cpp speculative draft cap"),
         ("CODEX_TEXTGEN_TOOL_TEMPERATURE", "bridge tool temperature"),
         ("LLAMACPP_EXTRA_ARGS", "llama.cpp extra args"),
     ]
@@ -2524,7 +2697,7 @@ def pause() -> None:
 
 
 def run_menu_action(title: str, func) -> None:
-    print("\033c", end="")
+    clear_screen()
     print(title)
     print("=" * len(title))
     try:
@@ -2549,10 +2722,61 @@ def service_choice(cfg: StackConfig) -> str:
     raise StackError("Invalid service choice.")
 
 
+def menu_open_webui(cfg: StackConfig) -> None:
+    api_only = cfg.chat_interfaces.get("open-webui", {}).get("available") is False
+    if api_only and input("Switch back to the WebUI model now? [y/N] ").strip().lower() != "y":
+        return
+    print_results([launch_open_webui(cfg, reload_backend=api_only)])
+
+
 def ui(cfg: StackConfig) -> None:
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        print(dashboard_text(cfg))
+        return
     while True:
         cfg = load_config(cfg.raw_path)
-        print("\033c", end="")
+        clear_screen()
+        print(dashboard_text(cfg))
+        print("  1  Start stack          2  Open WebUI\n  3  Restart model        4  Stop stack\n  m  Models               l  Service logs\n  a  Advanced             r  Refresh          q  Quit\n")
+        choice = input("› ").strip().lower()
+        if choice in {"q", "quit"}:
+            return
+        if choice in {"", "r"}:
+            continue
+        if choice == "1":
+            run_menu_action("Start stack", lambda: print_results(start_services(cfg, "all", wait=True)))
+        elif choice == "2":
+            run_menu_action("Open WebUI", lambda: menu_open_webui(cfg))
+        elif choice == "3":
+            run_menu_action("Restart model", lambda: print_results(restart_services(cfg, "textgen")))
+        elif choice == "4":
+            def stop() -> None:
+                print("Services: " + ", ".join(service.display_name for service in cfg.services))
+                if input("Stop stack? [y/N] ").strip().lower() == "y":
+                    print_results(stop_services(cfg, "all"))
+            run_menu_action("Stop stack", stop)
+        elif choice == "m":
+            def models() -> None:
+                profile = choose_backend_profile(cfg)
+                if profile and input(f"Switch to {profile.display_name} now? [y/N] ").strip().lower() == "y":
+                    print_results(reload_backend_profile(cfg, profile.name))
+            run_menu_action("Models", models)
+        elif choice == "l":
+            def logs() -> None:
+                target = service_choice(cfg)
+                print(capture_logs(cfg, "textgen" if target == "all" else target))
+            run_menu_action("Service logs", logs)
+        elif choice == "a":
+            advanced_ui(cfg)
+        else:
+            print("Unknown choice. Use one of the displayed keys.")
+            pause()
+
+
+def advanced_ui(cfg: StackConfig) -> None:
+    while True:
+        cfg = load_config(cfg.raw_path)
+        clear_screen()
         print(dashboard_text(cfg))
         print(
             """
@@ -2574,7 +2798,7 @@ Models and config
   p) Select project folder
   h) Help/about
   r) Refresh
-  q) Quit
+  q) Back
 """
         )
         choice = input("Choice: ").strip().lower()
@@ -2607,7 +2831,7 @@ Models and config
                 print("")
                 print(f"Selected: {profile.name}")
                 print(f"Alias: {profile.model_alias or '(none)'}")
-                print("This will restart the model backend, LiteLLM, and the bridge to load the selected profile.")
+                print("This stops the current stack and starts the selected model and its configured services.")
                 confirm = input("Reload now? [y/N] ").strip().lower()
                 if confirm == "y":
                     print_results(reload_backend_profile(cfg, profile.name))
@@ -2631,6 +2855,7 @@ Models and config
             run_menu_action("Custom reload selected model", action)
         elif choice == "y":
             def action(cfg: StackConfig = cfg) -> None:
+                config_with_textgen_env_overrides(cfg, {"LLAMACPP_PARALLEL": "1"})
                 raw = input("llama.cpp concurrency slots [1]: ").strip() or "1"
                 try:
                     concurrency = int(raw)
@@ -2661,10 +2886,8 @@ Models and config
                 print("")
                 print(f"Selected default: {profile.name}")
                 print(f"Alias: {profile.model_alias or '(none)'}")
-                also_active = input("Also make it active now? [y/N] ").strip().lower() == "y"
-                print_results([set_default_backend_profile(cfg, profile.name, also_active=also_active)])
-                if also_active:
-                    print("Use option 5 to reload services with the new active/default model.")
+                print_results([set_default_backend_profile(cfg, profile.name)])
+                print("Default saved. Use Models to switch the running host.")
             run_menu_action("Change default backend model", action)
         elif choice == "x":
             def action(cfg: StackConfig = cfg) -> None:
@@ -2672,6 +2895,8 @@ Models and config
                 if profile is None:
                     print("No change made.")
                     return
+                preview = apply_backend_profile(replace(cfg, active_backend_profile=profile.name))
+                config_with_textgen_env_overrides(preview, {"LLAMACPP_CTX_SIZE": "32768"})
                 context = choose_context_preset(cfg)
                 if context is None:
                     print("No change made.")
@@ -2688,7 +2913,7 @@ Models and config
             target = service_choice(cfg)
             if target == "all":
                 target = "textgen"
-            attach_window(cfg, service_by_name(cfg, target).window_name)
+            attach_service(cfg, target)
         elif choice == "7":
             def action(cfg: StackConfig = cfg) -> None:
                 target = service_choice(cfg)
@@ -2717,7 +2942,7 @@ Models and config
                 print_results([launch_provider(cfg, "normal-codex", project, attach=True)])
             run_menu_action("Open normal Codex", action)
         elif choice == "w":
-            run_menu_action("Open Open WebUI chat", lambda cfg=cfg: print_results([launch_open_webui(cfg)]))
+            run_menu_action("Open WebUI", lambda cfg=cfg: menu_open_webui(cfg))
         elif choice == "p":
             run_menu_action("Select project folder", lambda cfg=cfg: print(f"selected: {choose_project(cfg)}"))
         elif choice == "m":
@@ -2732,9 +2957,10 @@ def print_help(cfg: StackConfig) -> None:
     print("Managed by this tool:")
     print(f"  tmux session: {cfg.tmux_session}")
     for service in cfg.services:
-        print(f"  - {service.name}: {service.command} on port {service.port}")
+        owner = f"{service.manager}: {service.manager_target}" if service.manager != "tmux" else service.command
+        print(f"  - {service.name}: {owner} on port {service.port}")
     print("\nNot managed by this tool:")
-    print("  - science state, result ledgers, Phase files, evidence ledgers")
+    print("  - model weights and external runtime installations")
     print("  - API keys or provider secrets")
     print("  - external/manual processes already occupying configured ports")
     print("\nConfig:")
@@ -2939,7 +3165,7 @@ def main(argv: list[str] | None = None) -> int:
                 return 0 if all(result.ok for result in results) else 1
             return print_results(results)
         if command == "attach":
-            attach_window(cfg, service_by_name(cfg, args.service).window_name)
+            attach_service(cfg, args.service)
             return 0
         if command == "logs":
             print(capture_logs(cfg, args.service))
@@ -3150,11 +3376,17 @@ def main(argv: list[str] | None = None) -> int:
                     "action": "open-webui",
                     "interface_name": args.interface,
                     "reload_backend": args.reload_backend,
-                    "interface": cfg.chat_interfaces.get(args.interface, {}),
+                    "interface": load_config(cfg.raw_path).chat_interfaces.get(args.interface, {}),
                     "result": action_result_to_dict(result),
                 })
                 return 0 if result.ok else 1
             return print_results([result])
+    except (EOFError, KeyboardInterrupt) as exc:
+        if command == "ui":
+            print("\nConsole closed; services keep their current state.")
+            return 0
+        print(f"ERR: {command} interrupted. Check service status.", file=sys.stderr)
+        return 130 if isinstance(exc, KeyboardInterrupt) else 1
     except StackError as exc:
         print(f"ERR: {exc}", file=sys.stderr)
         return 1

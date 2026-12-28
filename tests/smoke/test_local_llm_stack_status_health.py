@@ -159,3 +159,43 @@ def test_http_health_requires_the_canonical_status_contract():
     assert invalid.error == "status payload did not report ready"
     assert valid.state == "healthy"
     assert valid.error == ""
+
+
+def test_llamacpp_profile_reports_vision_only_with_an_explicit_projector():
+    stack = load_stack_module()
+    base = {
+        "name": "qwen-local",
+        "display_name": "Qwen Local",
+        "backend_kind": "llamacpp-gguf",
+        "model_alias": "qwen-local",
+    }
+    text_only = stack.BackendProfile(
+        **base,
+        service_overrides={"textgen": {"command": "LLAMACPP_MODEL_PATH='/models/qwen.gguf'"}},
+    )
+    vision = stack.BackendProfile(
+        **(base | {"name": "qwen-local-vision"}),
+        service_overrides={
+            "textgen": {
+                "command": (
+                    "LLAMACPP_MODEL_PATH='/models/qwen.gguf' "
+                    "LLAMACPP_MMPROJ_PATH='/models/qwen-mmproj.gguf'"
+                )
+            }
+        },
+    )
+    disabled = stack.BackendProfile(
+        **(base | {"name": "qwen-local-vision-disabled"}),
+        service_overrides={
+            "textgen": {
+                "command": (
+                    "LLAMACPP_MMPROJ_PATH='/models/qwen-mmproj.gguf' "
+                    "TEXTGEN_DISABLE_VISION=true"
+                )
+            }
+        },
+    )
+
+    assert stack.backend_profile_vision_flag(text_only) == "off"
+    assert stack.backend_profile_vision_flag(vision) == "on"
+    assert stack.backend_profile_vision_flag(disabled) == "off"
