@@ -76,6 +76,27 @@ It is sourced by the launcher, so use only trusted shell settings. Native
 tools are opt-in. Keep the default compact tool format for backends that
 require it. See [LLMStack](llmstack.md) for managed services.
 
+## Use one MCP function
+
+If your Codex client already exposes a trusted MCP function, the native
+bridge can present it to a Chat model. For example, if your server is
+named `tables` and its function is `preview`, set these values before
+starting the bridge.
+
+```bash
+export CODEX_TEXTGEN_NATIVE_TOOLS=true
+export CODEX_TEXTGEN_NATIVE_MCP_TOOL=mcp__tables.preview
+scripts/run_codex_textgen_bridge.sh
+```
+
+Codex must declare that function in the current request. The Chat model
+sees `mcp__tables__preview`. The bridge restores the namespace and call ID
+for Codex to handle execution and approvals. It skips deferred or ambiguous
+declarations. This setting does not install a server or expose its other
+methods. Use a non-sensitive sample and check the client tool result
+before relying on the integration. Clear the selector and restart the
+bridge to disable it.
+
 ## Check a local file edit
 
 The [default catalog](../../config/local_llm_stack/qwen_local_model_catalog.json)
@@ -91,7 +112,8 @@ The bridge can reject a heredoc that mentions a data file even for a
 read. Shortening the command alone may hit the same rule. Use a direct
 read such as `head`, use the declared patch tool for a small edit and
 check the output separately. In balanced native mode the bridge can
-explain the file restriction after a confirmed general notice. Both
+explain the file restriction after a confirmed general notice or a
+successful edit following a patch-format notice. Both
 notices count toward the tool budget. A clean CLI exit alone does not
 prove that the file was saved.
 

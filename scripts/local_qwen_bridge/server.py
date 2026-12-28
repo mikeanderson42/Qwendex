@@ -55,6 +55,7 @@ try:
     )
     from local_qwen_tool_envelope import (
         CallIds,
+        NativeMcpTool,
         declared_tools,
         history_call_id,
         is_literal_text_write,
@@ -110,6 +111,7 @@ except ModuleNotFoundError:
     )
     from local_qwen_tool_envelope import (
         CallIds,
+        NativeMcpTool,
         declared_tools,
         history_call_id,
         is_literal_text_write,
@@ -454,7 +456,9 @@ def compact_description(text: Any, limit: int = 180) -> str:
 
 
 def sanitize_tools(payload: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
-    return select_tools(payload, native=ProxyHandler.native_tools, schema=function_tool_schema)
+    return select_tools(
+        payload, native=ProxyHandler.native_tools, schema=function_tool_schema, mcp=ProxyHandler.native_mcp_tool,
+    )
 
 
 def build_compact_tool_prompt(tools: Any) -> str:
@@ -569,7 +573,8 @@ def responses_raw_items(payload: dict[str, Any]) -> list[Any]:
     if isinstance(raw_input, str):
         return [{"type": "message", "role": "user", "content": raw_input}]
     if isinstance(raw_input, list):
-        return raw_input
+        mcp = ProxyHandler.native_mcp_tool
+        return mcp.history(raw_input, payload.get("tools")) if ProxyHandler.native_tools and mcp else raw_input
     return []
 
 
@@ -987,7 +992,7 @@ def responses_payload_to_tabby_chat(payload: dict[str, Any]) -> dict[str, Any]:
     native_tool_mode = ProxyHandler.native_tools and isinstance(tools, list)
     wrapped_tools: list[dict[str, Any]] = []
     if native_tool_mode:
-        for tool in declared_tools(tools, native=ProxyHandler.native_tools):
+        for tool in declared_tools(tools, native=ProxyHandler.native_tools, mcp=ProxyHandler.native_mcp_tool):
             function = function_tool_schema(tool)
             if function:
                 wrapped_tools.append({"type": "function", "function": function})
@@ -2376,7 +2381,7 @@ def allowed_tool_names(payload: dict[str, Any] | None) -> set[str]:
     choice = payload.get("tool_choice")
     if choice == "none":
         return names
-    for tool in declared_tools(tools, native=ProxyHandler.native_tools):
+    for tool in declared_tools(tools, native=ProxyHandler.native_tools, mcp=ProxyHandler.native_mcp_tool):
         function = function_tool_schema(tool)
         if function:
             name = declared_name(str(function.get("name") or ""))
@@ -2397,7 +2402,7 @@ def required_tool_parameters(payload: dict[str, Any] | None, name: str) -> set[s
     tools = payload.get("tools")
     if not isinstance(tools, list):
         return set()
-    for tool in declared_tools(tools, native=ProxyHandler.native_tools):
+    for tool in declared_tools(tools, native=ProxyHandler.native_tools, mcp=ProxyHandler.native_mcp_tool):
         function = function_tool_schema(tool)
         if not function:
             continue
@@ -2470,6 +2475,9 @@ def chat_completion_to_response(
     allowed = allowed_tool_names(request_payload)
     request = request_payload or {}
     goal_names = {method["name"] for method in native_goal_members(request.get("tools") or [], native=ProxyHandler.native_tools)}
+    mcp = ProxyHandler.native_mcp_tool if ProxyHandler.native_tools else None
+    if mcp and not mcp.member(request.get("tools") or []):
+        mcp = None
     custom_patch = ProxyHandler.native_tools and any(
         is_patch_tool(tool) for tool in request.get("tools") or []
     )
@@ -2629,8 +2637,10 @@ def chat_completion_to_response(
             **({"namespace": "goals"} if name in goal_names else {}),
             **({"input": patch} if patch is not None else {"arguments": normalized_arguments}),
         }
-        output.append(item)
         effective_history.append(item)
+        if mcp and name == mcp.alias:
+            item = {**item, "namespace": mcp.namespace, "name": mcp.name}
+        output.append(item)
 
     if rejected and not output:
         message_text = "\n".join(dict.fromkeys(rejected))
@@ -2905,6 +2915,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
     log_path: Path | None = None
     system_prompt_file: str | None = DEFAULT_SYSTEM_PROMPT_FILE
     native_tools = False
+    native_mcp_tool: NativeMcpTool | None = None
     max_output_tokens = DEFAULT_MAX_OUTPUT_TOKENS
     max_forward_body_bytes = DEFAULT_MAX_FORWARD_BODY_BYTES
     tool_temperature = DEFAULT_TOOL_TEMPERATURE
@@ -3326,6 +3337,10 @@ def parse_args() -> argparse.Namespace:
         ),
     )
     parser.add_argument(
+        "--native-mcp-tool", type=NativeMcpTool.parse, metavar="mcp__SERVER.FUNCTION",
+        help="Forward only this explicitly selected MCP function when the client declares it directly.",
+    )
+    parser.add_argument(
         "--log-path",
         default=str(DEFAULT_BRIDGE_LOG_PATH),
     )
@@ -3390,6 +3405,8 @@ def parse_args() -> argparse.Namespace:
         "--upstream-timeout-seconds", type=int, default=DEFAULT_UPSTREAM_TIMEOUT_SECONDS
     )
     args = parser.parse_args()
+    if args.native_mcp_tool and not args.native_tools:
+        parser.error("--native-mcp-tool requires --native-tools")
     if args.reasoning_budget_high is not None and args.reasoning_budget_high < 1:
         parser.error("--reasoning-budget-high must be positive")
     return args
@@ -3402,6 +3419,7 @@ def main() -> None:
     ProxyHandler.log_path = Path(args.log_path)
     ProxyHandler.system_prompt_file = args.system_prompt_file
     ProxyHandler.native_tools = bool(args.native_tools)
+    ProxyHandler.native_mcp_tool = args.native_mcp_tool
     ProxyHandler.max_output_tokens = max(1, int(args.max_output_tokens))
     ProxyHandler.context_limit_tokens = max(0, int(args.context_limit_tokens))
     ProxyHandler.max_forward_body_bytes = max(4096, int(args.max_forward_body_bytes))

@@ -5,9 +5,13 @@
 - Keep the Codex `0.180.0` target. The local model catalog now recommends
   grouping related reads and verifying outputs against the original facts.
 - With the balanced guard enabled in native mode, explain a heredoc
-  restriction after a matching successful result for a general notice.
+  restriction after a confirmed general notice or a confirmed patch
+  correction and successful edit.
   A repeated rejection can still stop the turn. Check the
   [saved output](local-models.md#check-a-local-file-edit) before relying on it.
+- Allow one [explicit MCP function](local-models.md#use-one-mcp-function)
+  through the native bridge. The default is off. Preserve the function's
+  namespace and call ID on return to the client.
 
 ## 0.6.14
 

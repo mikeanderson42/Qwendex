@@ -80,10 +80,11 @@ BOUNDED_TEXT_MESSAGE = (
     "separate lines. Prefix every added line with +. Verify the saved result separately."
 )
 BOUNDED_TEXT_FEEDBACK = f"printf '%s\\n' '{BOUNDED_TEXT_MESSAGE}'"
-BOUNDED_PATCH_FEEDBACK = (
-    "printf '%s\\n' 'No edit was made. Retry apply_patch with one complete patch in input, "
-    "from *** Begin Patch through *** End Patch. Prefix every added line with +. Keep the edit small.'"
+BOUNDED_PATCH_MESSAGE = (
+    "No edit was made. Retry apply_patch with one complete patch in input, "
+    "from *** Begin Patch through *** End Patch. Prefix every added line with +. Keep the edit small."
 )
+BOUNDED_PATCH_FEEDBACK = f"printf '%s\\n' '{BOUNDED_PATCH_MESSAGE}'"
 CLIPPED_EDIT_FEEDBACK = (
     "printf '%s\\n' 'The patch reached the output limit. None of that patch was applied. "
     "Check the current diff and run focused tests. If more edits are needed, send one short "
@@ -958,7 +959,7 @@ def successful_patch_receipt(output: str) -> bool:
     )
 
 
-def _notice_is_latest_call(raw_items: list[Any], start: int) -> bool:
+def _last_call_has_settled_predecessors(raw_items: list[Any], start: int) -> bool:
     """Check all calls, including custom tools outside the loop classifier."""
     prior = {raw_items[i]["call_id"] for i in unique_result_indices(raw_items) if i < start}
     for i in range(len(raw_items) - 1, -1, -1):
@@ -996,12 +997,11 @@ def bounded_feedback(
     # A shorter command can meet a different restriction. Explain it once
     # after a confirmed notice. Neither rejected command is ever dispatched.
     previous = original_command(first)
-    data_correction = (
-        previous == BOUNDED_COMMAND_FEEDBACK
-        and requested == BOUNDED_TEXT_FEEDBACK
-        and text.removesuffix("\n") == "\n" + BOUNDED_COMMAND_MESSAGE
-    )
-    # The text notice explicitly suggests switching to a patch. A format
+    confirmed = text.removesuffix("\n")
+    command_notice = previous == BOUNDED_COMMAND_FEEDBACK and confirmed == "\n" + BOUNDED_COMMAND_MESSAGE
+    text_notice = previous == BOUNDED_TEXT_FEEDBACK and confirmed == "\n" + BOUNDED_TEXT_MESSAGE
+    data_correction = command_notice and requested == BOUNDED_TEXT_FEEDBACK
+    # Both notices explicitly suggest switching to a patch. A format
     # error on that attempt warrants one correction, not an inferred edit.
     # Distinguish it from a patch cut off by the model's output limit.
     if clipped_edit:
@@ -1010,12 +1010,30 @@ def bounded_feedback(
             and text.strip().startswith("Command skipped by the local bridge.")
         )
     else:
-        retry_patch = previous == BOUNDED_TEXT_FEEDBACK and text.strip() == BOUNDED_TEXT_MESSAGE
+        retry_patch = command_notice or text_notice
     if data_correction or (retry_patch and requested == BOUNDED_PATCH_FEEDBACK):
-        if _notice_is_latest_call(raw_items, start):
+        if _last_call_has_settled_predecessors(raw_items, start):
             if data_correction:
                 return BOUNDED_TEXT_FEEDBACK
             return CLIPPED_EDIT_FEEDBACK if clipped_edit else BOUNDED_PATCH_FEEDBACK
+    # A corrected edit can be followed by a restricted verification command.
+    # Only the client's matching patch result establishes that progress.
+    if (
+        previous == BOUNDED_PATCH_FEEDBACK and requested == BOUNDED_TEXT_FEEDBACK
+        and confirmed == "\n" + BOUNDED_PATCH_MESSAGE
+    ):
+        index, record, _ = calls[-1]
+        if (
+            index > acknowledged and record.name == "apply_patch"
+            and item_type(raw_items[index]) == "custom_tool_call"
+            and _last_call_has_settled_predecessors(raw_items, index)
+        ):
+            key = raw_items[index].get("call_id")
+            if any(
+                raw_items[i]["call_id"] == key and successful_patch_receipt(extract_output_text(raw_items[i]))
+                for i in unique_result_indices(raw_items)
+            ):
+                return BOUNDED_TEXT_FEEDBACK
     if (
         clipped_command and requested == previous == BOUNDED_COMMAND_FEEDBACK
         and text.strip().startswith("Command skipped by the local bridge.")

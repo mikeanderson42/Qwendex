@@ -1,5 +1,16 @@
 # Qwendex Development Decision Log
 
+## Preserve client ownership of an optional MCP function
+
+Some Chat backends accept only flat function names. Let operators select
+one directly declared function by namespace and name in native mode.
+Keep the setting empty by default. Require a unique declaration, an
+object schema and a matching client tool selection. Never discover or
+execute servers in the bridge. Restore the namespace for the response
+and preserve call IDs across streaming and replay. Keep colliding flat
+calls distinct in history. A forced choice that cannot be resolved must
+not leave another tool available to the model.
+
 ## Explain a second, different local restriction
 
 A shorter command can fit the size budget and still contain a heredoc
@@ -8,6 +19,13 @@ In balanced native mode allow the fixed file notice immediately after a
 confirmed generic notice. Require the matching successful command result
 and no pending calls. Reuse the existing two-notice and tool budgets.
 Keep both commands blocked and let the client apply any subsequent edit.
+If the next action instead uses the recommended patch tool with invalid
+syntax, return the fixed format hint within the same two-notice limit.
+
+The second notice can also help when a model fixes a malformed patch
+and then tries a restricted verification command. Require a confirmed
+patch-format notice and the successful result of the corrected custom
+patch before returning file guidance. A proposed patch alone is insufficient.
 
 In a scripted CLI replay, the old path ended before the file was written.
 The revised path returned two notices, accepted a declared patch and
