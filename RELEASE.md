@@ -1,3 +1,13 @@
+# v0.6.16
+
+Qwendex 0.6.16 targets Codex `0.180.0` and its matching code-mode host.
+
+- Generated agent hooks now skip setup for unrelated commands and load HTTP request support only when a local model probe needs it.
+- Manager guidance encourages keeping small tasks together, dividing independent checks and verifying saved results against the inputs.
+- A managed read-only worker that hits a command restriction gets an example of a permitted read and a way to report a missing check to the lead.
+
+The existing permission rules, worker limits and model settings stay in effect. [See when to delegate](https://github.com/mikeanderson42/Qwendex/blob/v0.6.16/public/qwendex/manager-mode.md#when-to-delegate).
+
 # v0.6.15
 
 Qwendex 0.6.15 targets Codex `0.180.0` and its matching code-mode host.

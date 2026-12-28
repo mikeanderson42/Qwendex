@@ -1,5 +1,19 @@
 # Qwendex Development Decision Log
 
+## Limit setup for generated agent hooks
+
+Tool events start a fresh CLI process. Build only the agent parser for
+the exact generated hook command, share its arguments with the full CLI
+and keep the same dispatch and policy checks. Use the full parser for
+custom options, other events and help. Load HTTP request support when a
+local probe needs it. Compare the parsed arguments for every generated
+event and exercise the actual hook output in the smoke suite.
+
+Explain the next permitted step when rejecting an unsupported read-only
+command. Put delegation and verification advice in the Manager guidance.
+Keep the worker limits, read-only rules and reasoning settings independent
+of that advice.
+
 ## Preserve client ownership of an optional MCP function
 
 Some Chat backends accept only flat function names. Let operators select
