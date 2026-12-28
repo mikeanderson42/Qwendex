@@ -31,6 +31,7 @@ seat for a run with `exec --seat <name>` or `exec --seat auto`.
 ## Start Here
 
 - [Quickstart](quickstart.md)
+- [Local model connections and test results](local-models.md)
 - [Architecture](architecture.md)
 - [LLMStack](llmstack.md)
 - [Configuration](configuration.md)

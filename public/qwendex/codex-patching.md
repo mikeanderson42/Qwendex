@@ -9,7 +9,7 @@ instead of mutating the binary in place.
 
 With stock Codex, the standalone Qwendex CLI, checks, routing, receipts, and
 offline evals remain supported. Native patched behavior requires the canonical
-Linux/Codex `0.179.0` patch, its matching `codex-code-mode-host`, and one
+Linux/Codex `0.180.0` patch, its matching `codex-code-mode-host`, and one
 validated runtime generation. Managed hooks remain optional observability.
 Unknown versions or anchor drift fail closed for patch/build claims, not for
 ordinary root prompts, tools, publication, or final responses.
@@ -130,7 +130,7 @@ frozen. Projects that want the upstream Git package can install it separately fr
 
 ## Source Locations
 
-For the current Codex `0.179.0` target (`rust-v0.179.0`), the patch touches
+For the current Codex `0.180.0` target (`rust-v0.180.0`), the patch touches
 these source areas. Earlier compatibility manifests retain their own
 version-specific anchor sets:
 
@@ -175,7 +175,7 @@ Inspect the active manifest with:
 scripts/qwendex codex-patch locations --json
 ```
 
-Codex `0.179.0` shares V2 and V3 worker preparation through `thread_spawn.rs`.
+Codex `0.180.0` shares V2 and V3 worker preparation through `thread_spawn.rs`.
 Qwendex seals role, model, reasoning and service tier on that request and retains
 the depth-two limit, inherited environments, and parent/root turn identity.
 The shared child configuration ignores native role, model and reasoning defaults
