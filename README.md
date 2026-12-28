@@ -73,7 +73,7 @@ Manager routing is per lane. The main Codex session keeps the user's selected
 model and reasoning. Low-risk bounded lanes may use local Qwen; high-risk lanes
 escalate to GPT/Codex authority.
 
-Qwendex `0.6.14` installs validated runtime generations side by side. Each
+Qwendex `0.6.15` installs validated runtime generations side by side. Each
 Qdex process is pinned to one immutable source/binary/config contract;
 activation affects only new sessions, and shell recovery can restore the prior
 known-good generation without invoking Qdex. Stock Codex supports Qwendex's
@@ -106,7 +106,7 @@ Clone a published tagged release into the default Qwendex root:
 git clone https://github.com/mikeanderson42/Qwendex.git ~/qwendex-dev
 cd ~/qwendex-dev
 git fetch --tags origin
-git switch --detach v0.6.14
+git switch --detach v0.6.15
 ```
 
 Use the annotated tag from the GitHub release for a reproducible checkout.
@@ -360,7 +360,7 @@ claims require GPT/Codex review and the appropriate Qwendex verification tier.
 
 ## Current Release / Known Limits
 
-This release is seeded as `v0.6.14` and targets Codex `0.180.0`.
+This release is seeded as `v0.6.15` and targets Codex `0.180.0`.
 The `v0.6.13` source tag targets Codex `0.179.0`. See the release notes
 for the changes to native tools and the supported Codex build.
 

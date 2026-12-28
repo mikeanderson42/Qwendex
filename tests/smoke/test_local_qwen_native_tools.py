@@ -60,6 +60,137 @@ GOALS = {
 }
 
 
+PREVIEW = {
+    "type": "function",
+    "name": "preview",
+    "parameters": {"type": "object", "properties": {"file": {"type": "string"}}, "required": ["file"]},
+}
+TABLES = {"type": "namespace", "name": "mcp__tables", "tools": [PREVIEW, {**PREVIEW, "name": "export"}]}
+
+
+def test_mcp_single_opt_in_roundtrip_and_stream(monkeypatch):
+    selector = server.NativeMcpTool.parse("mcp__tables.preview")
+    assert selector.alias == "mcp__tables__preview"
+    args = {"file": "inventory.csv"}
+    proposed = call(args, selector.alias, "p")
+    assert_blocked(answer(request(TABLES), proposed))
+    monkeypatch.setattr(server.ProxyHandler, "native_mcp_tool", selector)
+    body = request(EXEC, TABLES, GOALS)
+    chat = server.responses_payload_to_tabby_chat(body)
+    assert [t["function"]["name"] for t in chat["tools"]] == ["exec_command", selector.alias, "get_goal", "update_goal"]
+    assert chat["tools"][1]["function"]["parameters"] == PREVIEW["parameters"]
+    assert len(TABLES["tools"]) == 2 and PREVIEW["name"] == "preview"
+    for rejected in (call(args, "preview"), call(args, "mcp__tables__export"), call({}, selector.alias)):
+        assert_blocked(answer(body, rejected))
+    assert_blocked(answer(body, proposed, finish="length"))
+    result = answer(body, proposed)
+    item, = result["output"]
+    assert (item["namespace"], item["name"], item["call_id"]) == ("mcp__tables", "preview", "p")
+    assert json.loads(item["arguments"]) == args
+    stream = Mock(wfile=io.BytesIO())
+    server.emit_responses_stream(stream, result)
+    events = [json.loads(line[6:]) for line in stream.wfile.getvalue().splitlines() if line.startswith(b"data: {")]
+    added, done = [e["item"] for e in events if "item" in e]
+    assert added["namespace"] == "mcp__tables" and added["name"] == "preview" and done == item
+    history = [item, {"type": "function_call_output", "call_id": "p", "output": "row"}]
+    replay = {**body, "input": history}
+    assistant, tool = server.responses_payload_to_tabby_chat(replay)["messages"][-2:]
+    assert assistant["tool_calls"][0]["function"]["name"] == selector.alias
+    assert tool["role"] == "tool" and tool["tool_call_id"] == assistant["tool_calls"][0]["id"] == "p"
+    assert item["name"] == "preview"
+    monkeypatch.setattr(server, "TURN_TOOL_CALL_CAP", 1)
+    assert_blocked(answer(replay, proposed))
+
+
+def test_mcp_selection_respects_client_scope_and_preserves_flat_tools(monkeypatch):
+    selector = server.NativeMcpTool.parse("mcp__tables.preview")
+    monkeypatch.setattr(server.ProxyHandler, "native_mcp_tool", selector)
+    args = {"file": "inventory.csv"}
+    proposed = call(args, selector.alias)
+    selected = {"type": "function", "name": "preview", "namespace": "mcp__tables"}
+
+    def choose(entry):
+        return {"type": "allowed_tools", "mode": "required", "tools": [entry]}
+
+    for choice in [selected, choose(selected)]:
+        body = request(EXEC, TABLES, GOALS, tool_choice=choice)
+        assert server.allowed_tool_names(body) == {selector.alias}
+        assert server.responses_payload_to_tabby_chat(body)["tool_choice"] == (
+            "required" if "tools" in choice else {"type": "function", "function": {"name": selector.alias}}
+        )
+        item, = answer(body, proposed)["output"]
+        assert item["namespace"] == "mcp__tables" and item["name"] == "preview"
+    for limited in [
+        request(EXEC), request(TABLES, TABLES), request({**TABLES, "defer_loading": True}),
+        request({**TABLES, "tools": [PREVIEW, PREVIEW]}), request({**TABLES, "tools": [{**PREVIEW, "defer_loading": True}]}),
+        request({**TABLES, "tools": [{**PREVIEW, "type": "custom"}]}),
+        request({**TABLES, "tools": [{**PREVIEW, "parameters": None}]}),
+        request({**TABLES, "name": "mcp__other"}), request(TABLES, tool_choice="none"),
+        request(TABLES, EXEC, tool_choice={"type": "function", "name": "exec_command"}),
+        request(TABLES, tool_choice=choose({**selected, "namespace": "other"})),
+        request(TABLES, tool_choice=choose({"type": "function", "name": selector.alias})),
+        request(TABLES, tool_choice={**selected, "name": "export"}),
+        request(TABLES, tool_choice={"type": "function", "name": selector.alias}),
+    ]:
+        assert_blocked(answer(limited, proposed))
+    flat = {**PREVIEW, "name": selector.alias}
+    item, = answer(request(flat, TABLES), proposed)["output"]
+    assert item["name"] == selector.alias and "namespace" not in item
+    assert_blocked(answer(request(flat, TABLES, tool_choice=selected), proposed))
+    monkeypatch.setattr(server.ProxyHandler, "native_tools", False)
+    assert "tools" not in request(TABLES)
+
+
+def test_mcp_forced_alias_must_be_declared_and_collision_replay_is_distinct(monkeypatch):
+    selector = server.NativeMcpTool.parse("mcp__tables.preview")
+    monkeypatch.setattr(server.ProxyHandler, "native_mcp_tool", selector)
+    force = {"type": "function", "name": selector.alias}
+    for choice in (force, {"type": "function", "function": {"name": selector.alias}}):
+        missing = request(EXEC, TABLES, tool_choice=choice)
+        assert "tool_choice" not in missing and "tools" not in missing
+        assert_blocked(answer(missing, call({"cmd": "pwd"}, "exec_command")))
+    flat = {**PREVIEW, "name": selector.alias}
+    assert server.allowed_tool_names(request(EXEC, TABLES, flat, tool_choice=force)) == {selector.alias}
+    args = {"file": "inventory.csv"}
+    item, = answer(request(TABLES), call(args, selector.alias, "p"))["output"]
+    ordinary, = answer(request(flat), call(args, selector.alias, "f"))["output"]
+    items = [item, ordinary, {"type": "function_call_output", "call_id": "f", "output": "flat"},
+             {"type": "function_call_output", "call_id": "p", "output": "table"}]
+    body = request(TABLES, EXEC, flat, {**PREVIEW, "name": "mcp_history_0"}, input=items)
+    messages = server.responses_payload_to_tabby_chat(body)["messages"]
+    names = {t["id"]: t["function"]["name"] for m in messages for t in m.get("tool_calls", [])}
+    assert names["f"] == selector.alias
+    assert names["p"] != names["f"] and names["p"] not in server.allowed_tool_names(body)
+    assert {m["tool_call_id"]: m["content"] for m in messages if m["role"] == "tool"} == {"p": "table", "f": "flat"}
+    assert item["name"] == "preview"
+    # Reverse the transition. The old flat declaration is gone and the
+    # namespace alone is active. Its alias may no longer denote the old call.
+    body = request(TABLES, input=items)
+    messages = server.responses_payload_to_tabby_chat(body)["messages"]
+    names = {t["id"]: t["function"]["name"] for m in messages for t in m.get("tool_calls", [])}
+    assert names["p"] == selector.alias and names["f"] not in server.allowed_tool_names(body)
+    assert {m["tool_call_id"]: m["content"] for m in messages if m["role"] == "tool"} == {"p": "table", "f": "flat"}
+    assert ordinary["name"] == selector.alias
+
+
+def test_mcp_cli_requires_native_tools(monkeypatch):
+    monkeypatch.setattr("sys.argv", ["bridge"])
+    assert server.parse_args().native_mcp_tool is None
+    monkeypatch.setattr("sys.argv", ["bridge", "--native-mcp-tool", "mcp__tables.preview"])
+    with pytest.raises(SystemExit) as exc:
+        server.parse_args()
+    assert exc.value.code == 2
+    monkeypatch.setattr("sys.argv", ["bridge", "--native-tools", "--native-mcp-tool", "mcp__tables.preview"])
+    assert server.parse_args().native_mcp_tool.alias == "mcp__tables__preview"
+
+
+def test_mcp_selector_is_one_qualified_name():
+    for value in ("", "*", "goals.get_goal", "mcp__files.", "mcp__a.b.c", "mcp__a__b.c", "mcp__a.*",
+                  "mcp__a.b c", "mcp__a._read", "mcp__a_._b", "mcp__a." + "a" * 57):
+        with pytest.raises(ValueError):
+            server.NativeMcpTool.parse(value)
+
+
 def test_native_goal_tools_roundtrip_and_stream():
     body = request(EXEC, GOALS)
     chat = server.responses_payload_to_tabby_chat(body)
@@ -500,6 +631,8 @@ def test_short_text_heredoc_explains_restriction_and_shares_feedback_budget(sour
     notice, = answer(body, blocked)["output"]
     args = json.loads(notice["arguments"])
     assert "text or data file" in args["cmd"] and "direct read" in args["cmd"] and "apply_patch" in args["cmd"]
+    assert "heredoc" in args["cmd"] and "even on a read" in args["cmd"]
+    assert "Reuse the values" in args["cmd"] and len(shlex.split(args["cmd"])) == 3
     assert "smaller" not in args["cmd"] and "sample.json" not in args["cmd"]
     assert "oversized" not in server.sanitize_exec_command(command)
     assert_blocked(answer(body, call(args, "exec_command")))
@@ -507,6 +640,70 @@ def test_short_text_heredoc_explains_restriction_and_shares_feedback_budget(sour
     assert_blocked(answer(pending, call({"cmd": "echo complete"}, "exec_command"), finish="length"))
     assert_blocked(answer(pending, call({"input": "incomplete"})))
     assert answer(pending, call({"input": PATCH}))["output"][0]["type"] == "custom_tool_call"
+
+
+@pytest.mark.parametrize("first_command", [
+    "python3 <<'PY'\n# " + "a" * 3600 + "\nprint(open('private.csv').read())\nPY",
+    "sed -i s/a/b/ private.csv",
+], ids=["size", "csv-edit"])
+def test_new_data_constraint_after_size_notice_can_recover_once(first_command, monkeypatch):
+    monkeypatch.setattr(server, "MAX_HEREDOC_COMMAND_CHARS", 3500)
+    body = request(EXEC, CUSTOM)
+    first, = answer(body, call({"cmd": first_command}, "exec_command", "size"))["output"]
+    command = json.loads(first["arguments"])["cmd"]
+    assert command == server.BOUNDED_COMMAND_FEEDBACK
+    ok = (
+        "Chunk ID: ef13bc\nWall time: 0.01 seconds\nProcess exited with code 0\n"
+        "Original token count: 30\nOutput:\n"
+    )
+    receipt = {"type": "function_call_output", "call_id": "size", "output": ok + shlex.split(command)[-1] + "\n"}
+    shorter = call({"cmd": "python3 <<'PY'\nprint(open('private.csv').read())\nPY"}, "exec_command", "data")
+
+    def retry(items):
+        return answer({**body, "input": items}, shorter)
+
+    correction, = retry([first, receipt])["output"]
+    assert correction["type"] == "function_call" and correction["name"] == "exec_command"
+    assert json.loads(correction["arguments"]) == {"cmd": server.BOUNDED_TEXT_FEEDBACK}
+    assert "private.csv" not in json.dumps(correction)
+    ack = {**receipt, "call_id": "data", "output": ok + shlex.split(server.BOUNDED_TEXT_FEEDBACK)[-1] + "\n"}
+    history = [first, receipt, correction, ack]
+    assert_blocked(answer({**body, "input": history}, call(shorter["function"]["arguments"], "exec_command", "again")))
+    patch, = answer({**body, "input": history}, call({"input": PATCH}, key="fix"))["output"]
+    assert patch["type"] == "custom_tool_call" and patch["input"].strip() == PATCH.strip()
+    history.extend([patch, {"type": "custom_tool_call_output", "call_id": "fix", "output": "Done!"}])
+    check, = answer({**body, "input": history}, call({"cmd": "cat sample.py"}, "exec_command", "check"))["output"]
+    assert json.loads(check["arguments"])["cmd"] == "cat sample.py"
+    assert_blocked(answer({**body, "input": [first, receipt]}, call({"cmd": first_command}, "exec_command", "again")))
+    pending = {**first, "call_id": "pending", "arguments": json.dumps({"cmd": "cat example.py"})}
+    completed = {"type": "function_call_output", "call_id": "pending", "output": ok + "example\n"}
+    other = {"type": "custom_tool_call", "name": "other", "input": "check", "call_id": "custom"}
+    result = {"type": "custom_tool_call_output", "call_id": "custom", "output": "done"}
+    for settled in ([pending, completed], [other, result], [other, {"role": "user", "content": "new task"}]):
+        notice, = retry([*settled, first, receipt])["output"]
+        assert json.loads(notice["arguments"])["cmd"] == server.BOUNDED_TEXT_FEEDBACK
+    for bad in (
+        [first], [first, receipt, receipt], [first, {**receipt, "call_id": "other"}],
+        [first, {**receipt, "type": "custom_tool_call_output"}],
+        [first, {**receipt, "output": ok + "Command skipped by the local bridge."}],
+        [first, {**receipt, "output": receipt["output"] + "extra"}],
+        [first, {**receipt, "output": receipt["output"] + "\n"}],
+        [first, {**receipt, "output": receipt["output"].replace("Output:\n", "Output:\n ")}],
+        [first, {**receipt, "output": receipt["output"].replace("code 0", "code 1")}],
+        [pending, first, receipt], [first, receipt, pending],
+        [pending, first, completed, receipt], [other, first, receipt], [first, receipt, other],
+        [other, first, receipt, result], [other, {**result, "type": "function_call_output"}, first, receipt],
+        [first, receipt, other, result],
+    ):
+        assert_blocked(retry(bad))
+    assert_blocked(answer({**request(CUSTOM), "input": [first, receipt]}, shorter))
+    monkeypatch.setattr(server, "RUNTIME_GUARD_CONFIG", server.GuardConfig(run_max_tool_calls=1))
+    assert_blocked(retry([first, receipt]))
+    monkeypatch.setattr(server, "RUNTIME_GUARD_CONFIG", server.GuardConfig(run_max_tool_calls=2))
+    notice, = retry([first, receipt])["output"]
+    assert json.loads(notice["arguments"])["cmd"] == server.BOUNDED_TEXT_FEEDBACK
+    monkeypatch.setattr(server, "TURN_TOOL_CALL_CAP", 1)
+    assert_blocked(retry([first, receipt]))
 
 
 @pytest.mark.parametrize("next_tool", ["exec_command", "apply_patch"])
@@ -556,10 +753,17 @@ def test_second_notice_requires_a_new_completed_inspection(monkeypatch, next_too
         assert_blocked(proposed(progress))
 
 
-def test_malformed_patch_after_acknowledged_text_notice_gets_format_help_once(monkeypatch):
+@pytest.mark.parametrize("command", [
+    "python3 <<'PY'\nprint(open('sample.json').read())\nPY",
+    "python3 <<'PY'\n# " + "x" * 3600 + "\nprint(open('sample.json').read())\nPY",
+], ids=["text", "size"])
+def test_malformed_patch_after_acknowledged_command_notice_gets_format_help_once(monkeypatch, command):
+    monkeypatch.setattr(server, "MAX_HEREDOC_COMMAND_CHARS", 3500)
     body = request(EXEC, CUSTOM)
-    rejected = call({"cmd": "python3 <<'PY'\nprint(open('sample.json').read())\nPY"}, "exec_command", "one")
+    rejected = call({"cmd": command}, "exec_command", "one")
     first, = answer(body, rejected)["output"]
+    expected = server.BOUNDED_COMMAND_FEEDBACK if len(command) > 3500 else server.BOUNDED_TEXT_FEEDBACK
+    assert json.loads(first["arguments"]) == {"cmd": expected}
     message = shlex.split(json.loads(first["arguments"])["cmd"])[-1]
     ok = "Process exited with code 0\nOutput:\n"
     ack = {"type": "function_call_output", "call_id": "one", "output": ok + message + "\n"}
@@ -577,6 +781,7 @@ def test_malformed_patch_after_acknowledged_text_notice_gets_format_help_once(mo
     for invalid in (
         [first], [first, ack, ack], [first, {**ack, "call_id": "wrong"}],
         [first, {**ack, "output": ack["output"] + "extra"}], [first, {**ack, "output": ok + "Command skipped"}],
+        [first, {**ack, "output": ack["output"] + "\n"}], [first, {**ack, "output": ok + " " + message}],
         [first, {**ack, "output": ack["output"].replace("code 0", "code 1")}],
         [read, first, ack], [first, ack, read], [first, ack, retry, {**ack, "call_id": "two"}],
     ):
@@ -585,6 +790,50 @@ def test_malformed_patch_after_acknowledged_text_notice_gets_format_help_once(mo
     assert answer({**body, "input": [first, ack, retry, {**ack, "call_id": "two"}]}, fixed)["output"][0]["type"] == "custom_tool_call"
     monkeypatch.setattr(server, "TURN_TOOL_CALL_CAP", 1)
     assert_blocked(propose([first, ack]))
+
+
+def test_restricted_verification_after_confirmed_patch_gets_file_guidance(monkeypatch):
+    body = request(EXEC, CUSTOM)
+    edit = PATCH.replace("sample.py", "sample.csv")
+    bad = call({"input": edit.removesuffix("*** End Patch\n")}, key="one")
+    first, = answer(body, bad)["output"]
+    assert json.loads(first["arguments"])["cmd"] == server.BOUNDED_PATCH_FEEDBACK
+    ok = "Process exited with code 0\nOutput:\n"
+    message = shlex.split(server.BOUNDED_PATCH_FEEDBACK)[-1]
+    ack = {"type": "function_call_output", "call_id": "one", "output": ok + message + "\n"}
+    patch, = answer({**body, "input": [first, ack]}, call({"input": edit}, key="edit"))["output"]
+    saved = {"type": "custom_tool_call_output", "call_id": "edit",
+             "output": "Exit code: 0\nWall time: 0 seconds\nOutput:\nSuccess. Updated the following files:\nA sample.csv\n"}
+    history = [first, ack, patch, saved]
+
+    def attempt(items):
+        check = call({"cmd": "python3 <<'PY'\nprint(open('sample.csv').read())\nPY"}, "exec_command", "two")
+        return answer({**body, "input": items}, check)
+
+    notice, = attempt(history)["output"]
+    assert notice["type"] == "function_call" and notice["call_id"] == "two"
+    assert json.loads(notice["arguments"]) == {"cmd": server.BOUNDED_TEXT_FEEDBACK}
+    assert "sample.csv" not in str(notice)
+    done = {**ack, "call_id": "two", "output": ok + shlex.split(server.BOUNDED_TEXT_FEEDBACK)[-1] + "\n"}
+    progressed = [*history, notice, done]
+    assert_blocked(attempt(progressed))
+    read, = answer({**body, "input": progressed}, call({"cmd": "cat sample.csv"}, "exec_command", "read"))["output"]
+    assert json.loads(read["arguments"]) == {"cmd": "cat sample.csv"}
+    pending = {**read, "call_id": "pending"}
+    for invalid in (
+        [first, ack], history[:-1], [patch, saved, first, ack], [first, patch, ack, saved],
+        [first, ack, patch, {**saved, "call_id": "other"}], [*history, saved], [*history, pending],
+        [pending, *history], [first, ack, pending, patch, saved],
+        [first, {**ack, "output": ok + "skipped"}, patch, saved], [first, ack, ack, patch, saved],
+        [first, ack, patch, {**saved, "type": "function_call_output"}],
+        [first, ack, patch, {**saved, "output": saved["output"].replace("code: 0", "code: 1")}],
+        [first, ack, patch, {**saved, "output": "Exit code: 0\nOutput:\npending"}],
+    ):
+        assert_blocked(attempt(invalid))
+    monkeypatch.setattr(server, "RUNTIME_GUARD_CONFIG", server.GuardConfig(run_max_tool_calls=2))
+    assert_blocked(attempt(history))
+    monkeypatch.setattr(server, "RUNTIME_GUARD_CONFIG", server.GuardConfig(profile="max_safety"))
+    assert_blocked(attempt(history))
 
 
 def test_second_clipped_command_follows_a_confirmed_patch_only(monkeypatch):

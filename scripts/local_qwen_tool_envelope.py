@@ -42,21 +42,94 @@ def native_goal_members(tools: list[Any], *, native: bool) -> list[dict[str, Any
     return [member for name, member in members.items() if name not in taken]
 
 
-def declared_tools(tools: list[Any], *, native: bool) -> Iterator[dict[str, Any]]:
+@dataclass(frozen=True)
+class NativeMcpTool:
+    """One explicitly selected direct MCP function on a native Chat backend."""
+
+    namespace: str
+    name: str
+
+    @property
+    def alias(self) -> str:
+        return f"{self.namespace}__{self.name}"
+
+    @classmethod
+    def parse(cls, selector: str) -> NativeMcpTool:
+        namespace, _, name = selector.partition(".")
+        parts = (namespace.removeprefix("mcp__"), name)
+        if not (
+            namespace.startswith("mcp__") and len(selector) < 64
+            and all(re.fullmatch(r"[a-zA-Z0-9-][a-zA-Z0-9_-]*", p) and "__" not in p and not p.endswith("_")
+                    for p in parts)
+        ):
+            raise ValueError("Expected mcp__server.function with one short, unambiguous name")
+        return cls(namespace, name)
+
+    def member(self, tools: list[Any]) -> dict[str, Any] | None:
+        """Never promote deferred tools or guess between colliding declarations."""
+        groups = []
+        for tool in tools:
+            if not isinstance(tool, dict):
+                continue
+            if tool_name(tool).removeprefix("functions.") == self.alias:
+                return None
+            if tool.get("type") == "namespace" and tool.get("name") == self.namespace:
+                groups.append(tool)
+        if len(groups) != 1 or groups[0].get("defer_loading") or not isinstance(groups[0].get("tools"), list):
+            return None
+        matches = [m for m in groups[0]["tools"] if isinstance(m, dict) and tool_name(m) == self.name]
+        if len(matches) != 1:
+            return None
+        member = matches[0]
+        params = member.get("parameters")
+        if (
+            member.get("type") != "function" or "function" in member or "namespace" in member
+            or member.get("defer_loading") or not isinstance(params, dict) or params.get("type") != "object"
+        ):
+            return None
+        return member
+
+    def history(self, items: list[Any], tools: Any) -> list[Any]:
+        """Use the same name for Chat replay and for the runtime guard's call keys."""
+        tools = tools if isinstance(tools, list) else []
+        active = self.member(tools) is not None
+        taken = {tool_name(t).removeprefix("functions.") for t in tools if isinstance(t, dict)}
+        taken.update(tool_name(t).removeprefix("functions.") for t in items
+                     if isinstance(t, dict) and t.get("type") == "function_call")
+        # Reserve the alias for the active declaration. Keep the other call
+        # in the transcript under a name that cannot dispatch either tool.
+        past = next(f"mcp_history_{n}" for n in range(len(taken) + 1) if f"mcp_history_{n}" not in taken)
+        projected = self.alias if active or self.alias not in taken else past
+        history = []
+        for item in items:
+            if isinstance(item, dict) and item.get("type") == "function_call":
+                if item.get("namespace") == self.namespace and item.get("name") == self.name:
+                    item = {**item, "name": projected}
+                elif active and tool_name(item).removeprefix("functions.") == self.alias:
+                    item = {**item, "name": past}
+            history.append(item)
+        return history
+
+
+def declared_tools(tools: list[Any], *, native: bool, mcp: NativeMcpTool | None = None) -> Iterator[dict[str, Any]]:
     """Responses groups retain their identity until the chat protocol boundary."""
     members = native_goal_members(tools, native=native)
+    method = mcp.member(tools) if native and mcp else None
     for tool in tools:
         if not isinstance(tool, dict):
             continue
         if tool.get("type") == "namespace":
             if tool.get("name") == "goals":
                 yield from members
+            elif method and mcp and tool.get("name") == mcp.namespace:
+                yield {**method, "name": mcp.alias}
         else:
             yield tool
 
 
 def select_tools(
     payload: dict[str, Any], *, native: bool, schema: Callable[[dict[str, Any]], dict[str, Any] | None],
+    mcp: NativeMcpTool | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Apply client selection before adapting Responses tools to chat functions."""
     sanitized = dict(payload)
@@ -64,6 +137,8 @@ def select_tools(
     tools = payload.get("tools")
     kept: list[dict[str, Any]] = []
     choice = payload.get("tool_choice")
+    method = mcp.member(tools) if native and mcp and isinstance(tools, list) else None
+    namespaces = (None, "goals", mcp.namespace) if method and mcp else (None, "goals")
     subset = None
     if isinstance(choice, dict) and choice.get("type") == "allowed_tools":
         permitted = choice.get("tools")
@@ -73,7 +148,7 @@ def select_tools(
             subset = {
                 (entry.get("namespace"), str(entry.get("type")), tool_name(entry))
                 for entry in permitted
-                if isinstance(entry, dict) and entry.get("namespace") in (None, "goals")
+                if isinstance(entry, dict) and entry.get("namespace") in namespaces
             }
         sanitized["tool_choice"] = mode
     elif isinstance(choice, dict) and choice.get("namespace") is not None:
@@ -82,6 +157,12 @@ def select_tools(
         if choice.get("type") == "function" and choice["namespace"] == "goals":
             subset.add(("goals", "function", tool_name(choice)))
             sanitized["tool_choice"] = {"type": "function", "name": tool_name(choice)}
+        elif (
+            method and mcp and choice.get("type") == "function"
+            and choice["namespace"] == mcp.namespace and tool_name(choice) == mcp.name
+        ):
+            subset.add((mcp.namespace, "function", mcp.name))
+            sanitized["tool_choice"] = {"type": "function", "name": mcp.alias}
     if isinstance(tools, list):
         def selected(tool: dict[str, Any], namespace: str | None = None) -> bool:
             return subset is None or (namespace, str(tool.get("type")), tool_name(tool)) in subset
@@ -103,12 +184,27 @@ def select_tools(
             ambiguous = patch_count > 1 and tool_name(tool).removeprefix("functions.") == "apply_patch"
             if goals and tool.get("type") == "namespace" and tool.get("name") == "goals":
                 kept.append({**tool, "tools": goals})
+            elif (
+                method and mcp and tool.get("type") == "namespace" and tool.get("name") == mcp.namespace
+                and (subset is not None or choice in (None, "auto", "required"))
+                and selected(method, mcp.namespace)
+            ):
+                kept.append({**tool, "tools": [method]})
             elif selected(tool) and not ambiguous and schema(tool):
                 kept.append(tool)
             else:
                 removed_tools.append(
                     {"type": str(tool.get("type", "")), "name": tool_name(tool)}
                 )
+    if (
+        kept and native and isinstance(choice, dict)
+        and choice.get("type") in ("function", "custom") and choice.get("namespace") is None
+    ):
+        # The flat tool list may retain unrelated declarations, but the forced
+        # choice must resolve to a declared flat tool, never a synthesized alias.
+        if not any(t.get("type") == choice["type"] and tool_name(t) == tool_name(choice) for t in kept):
+            removed_tools.extend({"type": str(t.get("type", "")), "name": tool_name(t)} for t in kept)
+            kept.clear()
     if kept:
         sanitized["tools"] = kept
     else:

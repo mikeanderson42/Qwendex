@@ -1,3 +1,17 @@
+# v0.6.15
+
+Qwendex 0.6.15 targets Codex `0.180.0` and its matching code-mode host.
+
+- The local catalog encourages grouping independent reads, continuing
+  after a large command and checking saved work against the source.
+- The balanced native bridge can explain why a data-file check was
+  blocked after a command-size notice or a corrected edit. The original
+  commands stay blocked. The two-notice limit and tool budgets still apply.
+- You can opt in to one directly declared MCP function on a native Chat
+  backend. The client still handles its permissions and execution.
+
+See [local model setup and recovery](public/qwendex/local-models.md).
+
 # v0.6.14
 
 Qwendex 0.6.14 targets Codex `0.180.0` and its matching code-mode host.
