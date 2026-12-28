@@ -1,5 +1,14 @@
 # Release Notes
 
+## 0.6.15
+
+- Keep the Codex `0.180.0` target. The local model catalog now recommends
+  grouping related reads and verifying outputs against the original facts.
+- With the balanced guard enabled in native mode, explain a heredoc
+  restriction after a matching successful result for a general notice.
+  A repeated rejection can still stop the turn. Check the
+  [saved output](local-models.md#check-a-local-file-edit) before relying on it.
+
 ## 0.6.14
 
 - Target Codex `0.180.0` and its matching code-mode host. Retain patch

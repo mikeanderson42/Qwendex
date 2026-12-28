@@ -1,5 +1,20 @@
 # Qwendex Development Decision Log
 
+## Explain a second, different local restriction
+
+A shorter command can fit the size budget and still contain a heredoc
+that mentions a data file. A generic size hint cannot explain that rule.
+In balanced native mode allow the fixed file notice immediately after a
+confirmed generic notice. Require the matching successful command result
+and no pending calls. Reuse the existing two-notice and tool budgets.
+Keep both commands blocked and let the client apply any subsequent edit.
+
+In a scripted CLI replay, the old path ended before the file was written.
+The revised path returned two notices, accepted a declared patch and
+returned the saved contents on a separate read. This checks the protocol.
+A model can still repeat the same rejected action or make an incorrect
+edit. The local catalog gives direct reading and verification guidance.
+
 ## Allow a separate High budget on compatible templates
 
 The local bridge previously mapped both High and XHigh to the same template

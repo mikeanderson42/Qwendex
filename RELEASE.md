@@ -1,3 +1,15 @@
+# v0.6.15
+
+Qwendex 0.6.15 targets Codex `0.180.0` and its matching code-mode host.
+
+- The local catalog encourages grouping independent reads, continuing
+  after a large command and checking saved work against the source.
+- After a confirmed general notice, the balanced native bridge can
+  explain a subsequent heredoc restriction once. Both rejected commands
+  stay blocked. The two-notice limit and normal tool budgets still apply.
+
+See [local model setup and recovery](public/qwendex/local-models.md).
+
 # v0.6.14
 
 Qwendex 0.6.14 targets Codex `0.180.0` and its matching code-mode host.

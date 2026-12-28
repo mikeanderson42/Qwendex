@@ -68,14 +68,16 @@ LOCAL_MODEL_INTERFACE_MARKERS = (
 )
 
 
-BOUNDED_COMMAND_FEEDBACK = (
-    "printf '%s\\n' 'Command skipped by the local bridge. No changes were made by this command. "
-    "Use a smaller bounded operation or the declared apply_patch tool for edits.'"
+BOUNDED_COMMAND_MESSAGE = (
+    "Command skipped by the local bridge. No changes were made by this command. "
+    "Use a smaller bounded operation or the declared apply_patch tool for edits."
 )
+BOUNDED_COMMAND_FEEDBACK = f"printf '%s\\n' '{BOUNDED_COMMAND_MESSAGE}'"
 BOUNDED_TEXT_MESSAGE = (
-    "Command skipped by the local bridge. Inline scripts that mention a text or data file are restricted. "
-    "Use a direct read for inspection. For a script or edit, use apply_patch if available. "
-    "Include *** Begin Patch and *** End Patch on separate lines. Prefix every added line with +. Run checks separately."
+    "Command skipped by the local bridge. A heredoc (<<) mentioning a text or data file can be blocked even on a read. "
+    "Do not retry that form. Reuse the values already shown or use a direct read with cat or head. "
+    "For a file, use apply_patch if available with the final contents. Put *** Begin Patch and *** End Patch on "
+    "separate lines. Prefix every added line with +. Verify the saved result separately."
 )
 BOUNDED_TEXT_FEEDBACK = f"printf '%s\\n' '{BOUNDED_TEXT_MESSAGE}'"
 BOUNDED_PATCH_FEEDBACK = (
@@ -956,6 +958,23 @@ def successful_patch_receipt(output: str) -> bool:
     )
 
 
+def _notice_is_latest_call(raw_items: list[Any], start: int) -> bool:
+    """Check all calls, including custom tools outside the loop classifier."""
+    prior = {raw_items[i]["call_id"] for i in unique_result_indices(raw_items) if i < start}
+    for i in range(len(raw_items) - 1, -1, -1):
+        item = raw_items[i]
+        if not isinstance(item, dict):
+            continue
+        if reset_on_user_message(item):
+            break
+        if i == start or item_type(item) not in ("function_call", "custom_tool_call"):
+            continue
+        key = item.get("call_id")
+        if i > start or not isinstance(key, str) or key not in prior:
+            return False
+    return True
+
+
 def bounded_feedback(
     raw_items: list[Any], requested: str, *, clipped_edit: bool = False, clipped_command: bool = False,
 ) -> str:
@@ -974,10 +993,17 @@ def bounded_feedback(
     header, _, text = extract_output_text(raw_items[acknowledged]).partition("Output:")
     if header.count("Process exited with code") != 1:
         return ""
+    # A shorter command can meet a different restriction. Explain it once
+    # after a confirmed notice. Neither rejected command is ever dispatched.
+    previous = original_command(first)
+    data_correction = (
+        previous == BOUNDED_COMMAND_FEEDBACK
+        and requested == BOUNDED_TEXT_FEEDBACK
+        and text.removesuffix("\n") == "\n" + BOUNDED_COMMAND_MESSAGE
+    )
     # The text notice explicitly suggests switching to a patch. A format
     # error on that attempt warrants one correction, not an inferred edit.
     # Distinguish it from a patch cut off by the model's output limit.
-    previous = original_command(first)
     if clipped_edit:
         retry_patch = (
             previous in (BOUNDED_COMMAND_FEEDBACK, BOUNDED_TEXT_FEEDBACK)
@@ -985,13 +1011,10 @@ def bounded_feedback(
         )
     else:
         retry_patch = previous == BOUNDED_TEXT_FEEDBACK and text.strip() == BOUNDED_TEXT_MESSAGE
-    if (
-        retry_patch and requested == BOUNDED_PATCH_FEEDBACK
-        and calls[-1][0] == start
-    ):
-        prior = {raw_items[i]["call_id"] for i in unique_result_indices(raw_items) if i < start}
-        ids = (raw_items[i].get("call_id") for i, _, _ in calls[:-1])
-        if all(isinstance(key, str) and key in prior for key in ids):
+    if data_correction or (retry_patch and requested == BOUNDED_PATCH_FEEDBACK):
+        if _notice_is_latest_call(raw_items, start):
+            if data_correction:
+                return BOUNDED_TEXT_FEEDBACK
             return CLIPPED_EDIT_FEEDBACK if clipped_edit else BOUNDED_PATCH_FEEDBACK
     if (
         clipped_command and requested == previous == BOUNDED_COMMAND_FEEDBACK

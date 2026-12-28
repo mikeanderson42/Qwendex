@@ -500,6 +500,8 @@ def test_short_text_heredoc_explains_restriction_and_shares_feedback_budget(sour
     notice, = answer(body, blocked)["output"]
     args = json.loads(notice["arguments"])
     assert "text or data file" in args["cmd"] and "direct read" in args["cmd"] and "apply_patch" in args["cmd"]
+    assert "heredoc" in args["cmd"] and "even on a read" in args["cmd"]
+    assert "Reuse the values" in args["cmd"] and len(shlex.split(args["cmd"])) == 3
     assert "smaller" not in args["cmd"] and "sample.json" not in args["cmd"]
     assert "oversized" not in server.sanitize_exec_command(command)
     assert_blocked(answer(body, call(args, "exec_command")))
@@ -507,6 +509,70 @@ def test_short_text_heredoc_explains_restriction_and_shares_feedback_budget(sour
     assert_blocked(answer(pending, call({"cmd": "echo complete"}, "exec_command"), finish="length"))
     assert_blocked(answer(pending, call({"input": "incomplete"})))
     assert answer(pending, call({"input": PATCH}))["output"][0]["type"] == "custom_tool_call"
+
+
+@pytest.mark.parametrize("first_command", [
+    "python3 <<'PY'\n# " + "a" * 3600 + "\nprint(open('private.csv').read())\nPY",
+    "sed -i s/a/b/ private.csv",
+], ids=["size", "csv-edit"])
+def test_new_data_constraint_after_size_notice_can_recover_once(first_command, monkeypatch):
+    monkeypatch.setattr(server, "MAX_HEREDOC_COMMAND_CHARS", 3500)
+    body = request(EXEC, CUSTOM)
+    first, = answer(body, call({"cmd": first_command}, "exec_command", "size"))["output"]
+    command = json.loads(first["arguments"])["cmd"]
+    assert command == server.BOUNDED_COMMAND_FEEDBACK
+    ok = (
+        "Chunk ID: ef13bc\nWall time: 0.01 seconds\nProcess exited with code 0\n"
+        "Original token count: 30\nOutput:\n"
+    )
+    receipt = {"type": "function_call_output", "call_id": "size", "output": ok + shlex.split(command)[-1] + "\n"}
+    shorter = call({"cmd": "python3 <<'PY'\nprint(open('private.csv').read())\nPY"}, "exec_command", "data")
+
+    def retry(items):
+        return answer({**body, "input": items}, shorter)
+
+    correction, = retry([first, receipt])["output"]
+    assert correction["type"] == "function_call" and correction["name"] == "exec_command"
+    assert json.loads(correction["arguments"]) == {"cmd": server.BOUNDED_TEXT_FEEDBACK}
+    assert "private.csv" not in json.dumps(correction)
+    ack = {**receipt, "call_id": "data", "output": ok + shlex.split(server.BOUNDED_TEXT_FEEDBACK)[-1] + "\n"}
+    history = [first, receipt, correction, ack]
+    assert_blocked(answer({**body, "input": history}, call(shorter["function"]["arguments"], "exec_command", "again")))
+    patch, = answer({**body, "input": history}, call({"input": PATCH}, key="fix"))["output"]
+    assert patch["type"] == "custom_tool_call" and patch["input"].strip() == PATCH.strip()
+    history.extend([patch, {"type": "custom_tool_call_output", "call_id": "fix", "output": "Done!"}])
+    check, = answer({**body, "input": history}, call({"cmd": "cat sample.py"}, "exec_command", "check"))["output"]
+    assert json.loads(check["arguments"])["cmd"] == "cat sample.py"
+    assert_blocked(answer({**body, "input": [first, receipt]}, call({"cmd": first_command}, "exec_command", "again")))
+    pending = {**first, "call_id": "pending", "arguments": json.dumps({"cmd": "cat example.py"})}
+    completed = {"type": "function_call_output", "call_id": "pending", "output": ok + "example\n"}
+    other = {"type": "custom_tool_call", "name": "other", "input": "check", "call_id": "custom"}
+    result = {"type": "custom_tool_call_output", "call_id": "custom", "output": "done"}
+    for settled in ([pending, completed], [other, result], [other, {"role": "user", "content": "new task"}]):
+        notice, = retry([*settled, first, receipt])["output"]
+        assert json.loads(notice["arguments"])["cmd"] == server.BOUNDED_TEXT_FEEDBACK
+    for bad in (
+        [first], [first, receipt, receipt], [first, {**receipt, "call_id": "other"}],
+        [first, {**receipt, "type": "custom_tool_call_output"}],
+        [first, {**receipt, "output": ok + "Command skipped by the local bridge."}],
+        [first, {**receipt, "output": receipt["output"] + "extra"}],
+        [first, {**receipt, "output": receipt["output"] + "\n"}],
+        [first, {**receipt, "output": receipt["output"].replace("Output:\n", "Output:\n ")}],
+        [first, {**receipt, "output": receipt["output"].replace("code 0", "code 1")}],
+        [pending, first, receipt], [first, receipt, pending],
+        [pending, first, completed, receipt], [other, first, receipt], [first, receipt, other],
+        [other, first, receipt, result], [other, {**result, "type": "function_call_output"}, first, receipt],
+        [first, receipt, other, result],
+    ):
+        assert_blocked(retry(bad))
+    assert_blocked(answer({**request(CUSTOM), "input": [first, receipt]}, shorter))
+    monkeypatch.setattr(server, "RUNTIME_GUARD_CONFIG", server.GuardConfig(run_max_tool_calls=1))
+    assert_blocked(retry([first, receipt]))
+    monkeypatch.setattr(server, "RUNTIME_GUARD_CONFIG", server.GuardConfig(run_max_tool_calls=2))
+    notice, = retry([first, receipt])["output"]
+    assert json.loads(notice["arguments"])["cmd"] == server.BOUNDED_TEXT_FEEDBACK
+    monkeypatch.setattr(server, "TURN_TOOL_CALL_CAP", 1)
+    assert_blocked(retry([first, receipt]))
 
 
 @pytest.mark.parametrize("next_tool", ["exec_command", "apply_patch"])

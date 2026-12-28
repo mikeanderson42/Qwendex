@@ -76,6 +76,25 @@ It is sourced by the launcher, so use only trusted shell settings. Native
 tools are opt-in. Keep the default compact tool format for backends that
 require it. See [LLMStack](llmstack.md) for managed services.
 
+## Check a local file edit
+
+The [default catalog](../../config/local_llm_stack/qwen_local_model_catalog.json)
+used by the dedicated launcher encourages the model to group independent
+reads, split large operations and check each saved result. If you supply
+your own catalog, review its `base_instructions` when upgrading.
+
+In a disposable, writable project, ask the model to read a small CSV,
+create a second table with one calculated column, then open the saved
+table and check the numbers. Confirm the original stayed unchanged.
+
+The bridge can reject a heredoc that mentions a data file even for a
+read. Shortening the command alone may hit the same rule. Use a direct
+read such as `head`, use the declared patch tool for a small edit and
+check the output separately. In balanced native mode the bridge can
+explain the file restriction after a confirmed general notice. Both
+notices count toward the tool budget. A clean CLI exit alone does not
+prove that the file was saved.
+
 ## Use local assistance with a primary model
 
 From the repository root, inspect the configured policy and a proposed route.

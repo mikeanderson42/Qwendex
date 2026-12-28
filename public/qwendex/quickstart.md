@@ -10,11 +10,11 @@ published:
 git clone https://github.com/mikeanderson42/Qwendex.git ~/qwendex-dev
 cd ~/qwendex-dev
 git fetch --tags origin
-git switch --detach v0.6.14
+git switch --detach v0.6.15
 git status --short
 ```
 
-Qwendex `0.6.14` targets Codex `0.180.0`. The earlier annotated
+Qwendex `0.6.15` targets Codex `0.180.0`. The earlier annotated
 `v0.6.13` source tag supports Codex `0.179.0`. Use the dependency helper
 from the checkout you selected.
 
